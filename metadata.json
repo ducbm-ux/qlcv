@@ -1,0 +1,6 @@
+{
+  "name": "PERSONAL WORK MANAGEMENT – QUẢN LÝ CÔNG VIỆC CÁ NHÂN - BÙI MINH ĐỨC",
+  "description": "Hệ thống quản lý công việc cá nhân chuyên nghiệp cho cán bộ Phòng Đảm bảo chất lượng và Khảo thí – Trường Đại học Dược Hà Nội.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

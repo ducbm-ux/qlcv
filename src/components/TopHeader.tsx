@@ -1,0 +1,490 @@
+import React, { useMemo, useRef, useState, useEffect } from 'react';
+import {
+  Bell,
+  BellRing,
+  Cloud,
+  CloudOff,
+  Download,
+  LogIn,
+  LogOut,
+  Menu,
+  Plus,
+  Search,
+  CheckCheck,
+  CalendarClock,
+  AlertCircle,
+  AlertTriangle,
+  Clock,
+  ChevronLeft,
+  ChevronRight,
+  Settings,
+} from 'lucide-react';
+import { useWork } from '../context/WorkContext';
+import {
+  formatDisplayDate,
+  formatDisplayDateTime,
+  formatHeaderExamReminderText,
+  getActiveHeaderExamReminders,
+} from '../utils/workRules';
+import { SystemYearFilter } from './SystemYearFilter';
+
+interface TopHeaderProps {
+  onOpenMobileNav: () => void;
+  onOpenNewTaskModal: () => void;
+}
+
+export const TopHeader: React.FC<TopHeaderProps> = ({
+  onOpenMobileNav,
+  onOpenNewTaskModal,
+}) => {
+  const {
+    state,
+    nowTick,
+    isDefaultYearMissing,
+    globalSearch,
+    setGlobalSearch,
+    setActiveNav,
+    notifications,
+    unreadNotificationCount,
+    markNotificationRead,
+    markAllNotificationsRead,
+    openTaskDetail,
+    openExamReminderDetail,
+    authUser,
+    cloudSyncStatus,
+    signInWithGoogle,
+    signOutGoogle,
+  } = useWork();
+
+  const [bellOpen, setBellOpen] = useState(false);
+  const [bellTab, setBellTab] = useState<'active' | 'exam-history'>('active');
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [bannerIndex, setBannerIndex] = useState(0);
+  const [bannerPaused, setBannerPaused] = useState(false);
+  const bellRef = useRef<HTMLDivElement>(null);
+  const accountRef = useRef<HTMLDivElement>(null);
+
+  const activeExamReminders = useMemo(
+    () => getActiveHeaderExamReminders(state.examReminders, nowTick),
+    [state.examReminders, nowTick]
+  );
+
+  const savedExamHistoryLogs = useMemo(
+    () =>
+      state.activityLogs.filter((l) => l.actionType.startsWith('EXAM_REMINDER_')).slice(0, 30),
+    [state.activityLogs]
+  );
+
+  // Keep index valid when active list shrinks/updates
+  useEffect(() => {
+    if (bannerIndex >= activeExamReminders.length) {
+      setBannerIndex(0);
+    }
+  }, [activeExamReminders.length, bannerIndex]);
+
+  // Auto-cycle sequentially when multiple 24h exam reminders are active
+  useEffect(() => {
+    if (activeExamReminders.length <= 1 || bannerPaused) return;
+    const timer = setInterval(() => {
+      setBannerIndex((prev) => (prev + 1) % activeExamReminders.length);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [activeExamReminders.length, bannerPaused]);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+      }
+      if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
+        setAccountOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  const todayDisplay = formatDisplayDate(new Date().toISOString().slice(0, 10));
+  const currentBanner =
+    activeExamReminders.length > 0
+      ? activeExamReminders[bannerIndex % activeExamReminders.length]
+      : null;
+
+  return (
+    <header className="shrink-0 relative z-30 bg-white/95 backdrop-blur border-b border-[#E2E1DC] px-4 lg:px-6 py-2.5 no-print space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+        {/* Left: Mobile toggle + App Title + Date / Year / Updated */}
+        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1 basis-full xl:basis-auto">
+          <button
+            type="button"
+            onClick={onOpenMobileNav}
+            aria-label="Mở menu điều hướng"
+            className="lg:hidden p-2 rounded-lg border border-[#E2E1DC] text-[#3E2723] hover:bg-[#F6F5F2] shrink-0"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-display text-xs sm:text-sm lg:text-base font-bold text-[#3E2723] leading-snug sm:truncate">
+              PERSONAL WORK MANAGEMENT – QUẢN LÝ CÔNG VIỆC CÁ NHÂN - BÙI MINH ĐỨC
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] mt-0.5">
+              <span className="font-mono tabular-nums">Hôm nay: {todayDisplay}</span>
+              <span aria-hidden="true">·</span>
+              <SystemYearFilter id="header-year-select" compact label="Năm quản lý:" />
+              <span aria-hidden="true" className="hidden sm:inline">·</span>
+              <span className="hidden sm:inline font-mono tabular-nums">
+                Cập nhật gần nhất: {formatDisplayDateTime(state.lastUpdatedAt)}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Search + Notifications + Primary CTA + Export + Account */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          <div className="relative hidden md:block w-52">
+            <Search className="w-3.5 h-3.5 text-[#78716C] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={globalSearch}
+              onChange={(e) => {
+                setGlobalSearch(e.target.value);
+                if (e.target.value.trim()) {
+                  setActiveNav('all-tasks');
+                }
+              }}
+              placeholder="Tìm mã, tên công việc..."
+              aria-label="Tìm kiếm công việc"
+              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#F6F5F2] border border-[#DCD8CF] rounded-lg text-[#231F1D] placeholder:text-[#78716C] focus:outline-none focus:border-[#B8860B]"
+            />
+          </div>
+
+          {/* Notification Bell */}
+          <div className="relative" ref={bellRef}>
+            <button
+              type="button"
+              onClick={() => setBellOpen((o) => !o)}
+              aria-label={`Thông báo nhắc nhở (${unreadNotificationCount} chưa đọc)`}
+              className="relative p-2 rounded-lg border border-[#E2E1DC] bg-white hover:bg-[#F6F5F2] text-[#3E2723] transition-colors"
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white font-mono text-[10px] font-semibold flex items-center justify-center tabular-nums">
+                  {unreadNotificationCount}
+                </span>
+              )}
+            </button>
+
+            {bellOpen && (
+              <div
+                role="dialog"
+                aria-label="Trung tâm thông báo"
+                className="absolute right-0 mt-2 w-80 sm:w-96 bg-white border border-[#DCD8CF] rounded-xl shadow-lg z-50 overflow-hidden"
+              >
+                <div className="flex items-center justify-between px-4 py-3 border-b border-[#E2E1DC] bg-[#F8F7F4]">
+                  <div>
+                    <h2 className="text-sm font-semibold text-[#3E2723]">Trung tâm thông báo</h2>
+                    <p className="text-xs text-[#64748B] tabular-nums">
+                      {unreadNotificationCount} mục cần chú ý · Nhắc trước {state.settings.defaultReminderDays} ngày
+                    </p>
+                  </div>
+                  {notifications.length > 0 && bellTab === 'active' && (
+                    <button
+                      type="button"
+                      onClick={markAllNotificationsRead}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#5C4033] hover:text-[#3E2723]"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" />
+                      <span>Đã đọc tất cả</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Tab toggle to review stored exam notifications */}
+                <div className="grid grid-cols-2 border-b border-[#EFECE6] bg-[#FAF9F6] text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setBellTab('active')}
+                    className={`py-2 px-3 border-b-2 transition-colors ${
+                      bellTab === 'active'
+                        ? 'border-[#B8860B] text-[#3E2723] bg-white'
+                        : 'border-transparent text-[#64748B] hover:text-[#3E2723]'
+                    }`}
+                  >
+                    Cần chú ý ({notifications.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBellTab('exam-history')}
+                    className={`py-2 px-3 border-b-2 transition-colors ${
+                      bellTab === 'exam-history'
+                        ? 'border-[#B8860B] text-[#3E2723] bg-white'
+                        : 'border-transparent text-[#64748B] hover:text-[#3E2723]'
+                    }`}
+                  >
+                    Lịch sử nhắc thi ({savedExamHistoryLogs.length})
+                  </button>
+                </div>
+
+                {bellTab === 'active' ? (
+                  <div className="max-h-96 overflow-y-auto divide-y divide-[#F1F0EC]">
+                    {notifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#64748B]">
+                        Hiện không có công việc hoặc lịch thi nào cần nhắc nhở.
+                      </div>
+                    ) : (
+                      notifications.map((n) => (
+                        <button
+                          key={n.id}
+                          type="button"
+                          onClick={() => {
+                            markNotificationRead(n.id);
+                            setBellOpen(false);
+                            if (n.targetType === 'exam') {
+                              if (n.reminderId) {
+                                openExamReminderDetail(n.reminderId);
+                              } else {
+                                setActiveNav('exam-schedules');
+                              }
+                            } else if (n.taskId) {
+                              openTaskDetail(n.taskId);
+                            }
+                          }}
+                          className={`w-full text-left px-4 py-3 hover:bg-[#F8F7F4] transition-colors flex items-start gap-2.5 ${
+                            n.read ? 'opacity-65' : 'bg-[#FFFDF8]'
+                          }`}
+                        >
+                          <span className="mt-0.5 shrink-0">
+                            {n.category === 'exam_24h' ? (
+                              <CalendarClock className="w-4 h-4 text-[#B8860B]" />
+                            ) : n.category === 'overdue' ? (
+                              <AlertCircle className="w-4 h-4 text-[#DC2626]" />
+                            ) : (
+                              <Clock className="w-4 h-4 text-[#D97706]" />
+                            )}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-xs font-medium text-[#231F1D] leading-snug">
+                              {n.title}
+                            </span>
+                            <span className="block text-[11px] text-[#64748B] mt-0.5 leading-snug">
+                              {n.subtitle}
+                            </span>
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="max-h-96 overflow-y-auto divide-y divide-[#F1F0EC]">
+                    {savedExamHistoryLogs.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#64748B]">
+                        Chưa có lịch sử thông báo nhắc lịch thi nào được lưu.
+                      </div>
+                    ) : (
+                      savedExamHistoryLogs.map((log) => (
+                        <div key={log.id} className="px-4 py-3 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[#3E2723] leading-snug">
+                              {log.summary}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#57534E] leading-snug">{log.details}</p>
+                          <p className="text-[10px] font-mono text-[#78716C] tabular-nums">
+                            {formatDisplayDateTime(log.timestamp)}
+                          </p>
+                        </div>
+                      ))
+                    )}
+                    <div className="p-2.5 bg-[#FAF9F6] border-t border-[#EFECE6] text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBellOpen(false);
+                          setActiveNav('exam-schedules');
+                        }}
+                        className="text-xs font-medium text-[#5C4033] hover:underline"
+                      >
+                        Mở phân hệ Lịch tổ chức thi, coi thi
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActiveNav('reports')}
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D6D3CD] bg-white text-[#3E2723] rounded-lg hover:bg-[#F6F5F2] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Xuất báo cáo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenNewTaskModal}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Thêm công việc</span>
+          </button>
+
+          {/* User Account / Cloud Sync */}
+          <div className="relative" ref={accountRef}>
+            <button
+              type="button"
+              onClick={() => setAccountOpen((o) => !o)}
+              aria-label="Tài khoản người dùng và đồng bộ"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#DCD8CF] rounded-lg bg-[#F6F5F2] hover:bg-[#EAE7E0] text-[#3E2723] whitespace-nowrap shrink-0"
+            >
+              {authUser ? (
+                <Cloud className="w-3.5 h-3.5 text-[#15803D]" />
+              ) : (
+                <CloudOff className="w-3.5 h-3.5 text-[#78716C]" />
+              )}
+              <span className="hidden xl:inline max-w-[120px] truncate">
+                {authUser ? authUser.displayName || authUser.email : state.settings.displayName}
+              </span>
+            </button>
+
+            {accountOpen && (
+              <div className="absolute right-0 mt-2 w-72 bg-white border border-[#DCD8CF] rounded-xl shadow-lg p-4 z-50 space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-[#3E2723]">
+                    {authUser ? authUser.displayName || state.settings.displayName : state.settings.displayName}
+                  </p>
+                  <p className="text-xs text-[#64748B] truncate">
+                    {authUser ? authUser.email : 'Lưu trữ cục bộ trên trình duyệt'}
+                  </p>
+                  <p className="text-[11px] text-[#78716C] mt-1">
+                    Trạng thái đồng bộ:{' '}
+                    {cloudSyncStatus === 'synced'
+                      ? 'Đã đồng bộ Cloud Firestore'
+                      : cloudSyncStatus === 'syncing'
+                      ? 'Đang đồng bộ...'
+                      : cloudSyncStatus === 'error'
+                      ? 'Lỗi đồng bộ'
+                      : 'Chế độ ngoại tuyến / Cục bộ'}
+                  </p>
+                </div>
+                {authUser ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      signOutGoogle();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Đăng xuất Google</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      signInWithGoogle();
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#B8860B] text-white rounded-lg hover:bg-[#9A6F04]"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Đăng nhập Google (Đồng bộ Cloud)</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Directly visible Exam Schedule 24h Text Reminder Banner on Header */}
+      {currentBanner && (
+        <div
+          role="region"
+          aria-label="Thông báo nhắc lịch tổ chức thi, coi thi trên thanh tiêu đề"
+          onMouseEnter={() => setBannerPaused(true)}
+          onMouseLeave={() => setBannerPaused(false)}
+          onFocus={() => setBannerPaused(true)}
+          onBlur={() => setBannerPaused(false)}
+          className="flex items-center justify-between gap-2 bg-[#FBF7EB] border border-[#D4AF37] rounded-lg px-3 py-1.5 text-xs text-[#730202]"
+        >
+          <button
+            type="button"
+            onClick={() => openExamReminderDetail(currentBanner.reminder.id)}
+            data-testid="header-exam-reminder-banner"
+            className="flex items-center gap-2 min-w-0 flex-1 text-left text-[#730202] hover:text-[#560101] group cursor-pointer"
+          >
+            <BellRing className="w-4 h-4 text-[#730202] shrink-0" />
+            <span className="font-semibold leading-snug text-[#730202] group-hover:underline break-words">
+              {formatHeaderExamReminderText(currentBanner.reminder)}
+            </span>
+            <span className="hidden sm:inline font-mono text-[11px] font-semibold text-[#730202] whitespace-nowrap shrink-0">
+              ({currentBanner.remainingLabel})
+            </span>
+          </button>
+
+          {activeExamReminders.length > 1 && (
+            <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-[#EAD8A6]">
+              <button
+                type="button"
+                aria-label="Thông báo lịch thi trước"
+                onClick={() =>
+                  setBannerIndex(
+                    (prev) => (prev - 1 + activeExamReminders.length) % activeExamReminders.length
+                  )
+                }
+                className="p-1 rounded hover:bg-[#F3E8C8] text-[#5C4033]"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span
+                data-testid="header-exam-reminder-counter"
+                className="font-mono text-[11px] font-bold tabular-nums text-[#5C4033] px-1"
+              >
+                {(bannerIndex % activeExamReminders.length) + 1}/{activeExamReminders.length}
+              </span>
+              <button
+                type="button"
+                aria-label="Thông báo lịch thi tiếp theo"
+                onClick={() =>
+                  setBannerIndex((prev) => (prev + 1) % activeExamReminders.length)
+                }
+                className="p-1 rounded hover:bg-[#F3E8C8] text-[#5C4033]"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Notification Banner when Default Year is NOT configured */}
+      {isDefaultYearMissing && (
+        <div
+          role="alert"
+          data-testid="missing-default-year-banner"
+          className="flex flex-wrap items-center justify-between gap-2.5 bg-[#FFFBEB] border border-[#F59E0B] rounded-lg px-3 py-2 text-xs text-[#92400E]"
+        >
+          <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5 sm:mt-0" />
+            <span className="font-medium leading-snug">
+              Chưa thiết lập <strong>Năm mặc định</strong> trong Quản lý năm. Vui lòng thiết lập Năm mặc định để lọc dữ liệu theo năm (hệ thống không tự động chọn &ldquo;Tất cả các năm&rdquo;).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveNav('settings-years')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold bg-[#D97706] text-white rounded-md hover:bg-[#B45309] whitespace-nowrap shrink-0"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span>Thiết lập Năm mặc định</span>
+          </button>
+        </div>
+      )}
+    </header>
+  );
+};
+

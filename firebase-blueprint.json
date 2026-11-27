@@ -1,0 +1,203 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Hồ sơ người dùng và cài đặt cá nhân hóa hệ thống quản lý công việc.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "defaultYear": { "type": "number" },
+        "defaultReminderDays": { "type": "number" },
+        "defaultPriority": { "type": "string", "enum": ["Cao", "Trung bình", "Thấp"] },
+        "density": { "type": "string", "enum": ["comfortable", "compact"] },
+        "defaultTaskView": { "type": "string", "enum": ["list", "kanban", "timeline", "calendar"] },
+        "browserNotifications": { "type": "boolean" },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "defaultReminderDays", "defaultPriority", "density", "defaultTaskView", "browserNotifications", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ManagedYear": {
+      "title": "ManagedYear",
+      "description": "Danh mục năm quản lý công việc độc lập (trạng thái, ngày bắt đầu/kết thúc, khóa năm).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "year": { "type": "number" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "endDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Đang hoạt động", "Lập kế hoạch", "Đã khóa", "Lưu trữ"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "year", "name", "startDate", "endDate", "status", "notes", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "WorkDomain": {
+      "title": "WorkDomain",
+      "description": "Mảng công việc chuyên môn (Đảm bảo chất lượng, Khảo thí, Thanh tra, Công việc khác hoặc mảng mở rộng).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "colorKey": { "type": "string", "enum": ["brown", "gold", "silver", "slate", "emerald", "amber"] },
+        "isCore": { "type": "boolean" },
+        "order": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "code", "name", "description", "colorKey", "isCore", "order", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "WorkTask": {
+      "title": "WorkTask",
+      "description": "Công việc cá nhân kèm các công đoạn, lịch sử gia hạn, ghi chú và tài liệu đính kèm.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "domainId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "managementYear": { "type": "number" },
+        "description": { "type": "string", "maxLength": 5000 },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "initialDueDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "currentDueDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "actualCompletedDate": { "type": "string", "maxLength": 32 },
+        "priority": { "type": "string", "enum": ["Cao", "Trung bình", "Thấp"] },
+        "status": { "type": "string", "enum": ["Chưa thực hiện", "Đang thực hiện", "Chờ xử lý", "Hoàn thành", "Tạm hoãn"] },
+        "manualProgress": { "type": "number" },
+        "notesSummary": { "type": "string", "maxLength": 3000 },
+        "waitingReason": { "type": "string", "maxLength": 1000 },
+        "waitingSince": { "type": "string", "maxLength": 64 },
+        "sourceTemplateId": { "type": "string", "maxLength": 128 },
+        "sourceTemplateName": { "type": "string", "maxLength": 300 },
+        "pauseReason": { "type": "string", "maxLength": 1000 },
+        "pausedAt": { "type": "string", "maxLength": 64 },
+        "stages": { "type": "array" },
+        "extensions": { "type": "array" },
+        "workNotes": { "type": "array" },
+        "pauseHistory": { "type": "array" },
+        "attachments": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "code", "title", "domainId", "description", "startDate", "initialDueDate", "currentDueDate", "priority", "status", "manualProgress", "stages", "extensions", "workNotes", "pauseHistory", "attachments", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ExamReminder": {
+      "title": "ExamReminder",
+      "description": "Lịch nhắc tổ chức thi và coi thi thuộc mảng Khảo thí (nhắc trước 24 giờ).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "examFormat": { "type": "string", "maxLength": 80 },
+        "examDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "startTime": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "location": { "type": "string", "maxLength": 240 },
+        "proctor": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "linkedTaskId": { "type": "string", "maxLength": 128 },
+        "seen": { "type": "boolean" },
+        "cancelled": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "notifiedKey": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "examDate", "startTime", "location", "notes", "seen", "cancelled", "notifiedKey", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Nhật ký và lịch sử thay đổi bất biến của công việc và công đoạn.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 },
+        "actionType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "details": { "type": "string", "maxLength": 3000 },
+        "taskId": { "type": "string", "maxLength": 128 },
+        "taskCode": { "type": "string", "maxLength": 64 },
+        "taskTitle": { "type": "string", "maxLength": 300 },
+        "domainId": { "type": "string", "maxLength": 128 },
+        "stageId": { "type": "string", "maxLength": 128 },
+        "stageTitle": { "type": "string", "maxLength": 240 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "timestamp", "actionType", "summary", "details", "actorName", "serverCreatedAt"]
+    },
+    "WorkTemplate": {
+      "title": "WorkTemplate",
+      "description": "Mẫu công việc tái sử dụng kèm danh sách công đoạn và thời hạn tương đối.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "domainId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "description": { "type": "string", "maxLength": 5000 },
+        "defaultNotes": { "type": "string", "maxLength": 3000 },
+        "defaultPriority": { "type": "string", "enum": ["Cao", "Trung bình", "Thấp"] },
+        "isFrequent": { "type": "boolean" },
+        "stages": { "type": "array" },
+        "usageCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "domainId", "description", "defaultNotes", "defaultPriority", "isFrequent", "stages", "usageCount", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Hồ sơ người dùng và thiết lập cá nhân."
+    },
+    "/users/{userId}/years/{yearId}": {
+      "schema": { "$ref": "#/entities/ManagedYear" },
+      "description": "Danh mục năm quản lý công việc của người dùng."
+    },
+    "/users/{userId}/domains/{domainId}": {
+      "schema": { "$ref": "#/entities/WorkDomain" },
+      "description": "Danh sách các mảng công việc của người dùng."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/WorkTask" },
+      "description": "Danh sách công việc cá nhân của người dùng."
+    },
+    "/users/{userId}/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/WorkTemplate" },
+      "description": "Danh sách mẫu công việc dùng lại của người dùng."
+    },
+    "/users/{userId}/examReminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ExamReminder" },
+      "description": "Lịch nhắc tổ chức thi và coi thi của người dùng."
+    },
+    "/users/{userId}/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Nhật ký thay đổi bất biến liên kết với công việc."
+    }
+  }
+}

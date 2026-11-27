@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: Tahoma, "Segoe UI", Arial, sans-serif;
+  --font-sans: Tahoma, "Segoe UI", Arial, sans-serif;
+  --font-mono: Tahoma, "Segoe UI", Arial, sans-serif;
+
+  --color-silver-50: #F8F8F7;
+  --color-silver-100: #F1F0EC;
+  --color-silver-200: #E2E1DC;
+  --color-silver-300: #CBD5E1;
+  --color-silver-500: #64748B;
+
+  --color-gold-50: #FBF7EB;
+  --color-gold-100: #F5E9C8;
+  --color-gold-500: #B8860B;
+  --color-gold-600: #9A6F04;
+
+  --color-earth-700: #6F4E37;
+  --color-earth-800: #5C4033;
+  --color-earth-900: #3E2723;
+}
+
+@layer base {
+  html,
+  body,
+  input,
+  textarea,
+  select,
+  button {
+    font-family: var(--font-sans);
+  }
+
+  body {
+    background-color: #F6F5F2;
+    color: #231F1D;
+  }
+
+  h1, h2, h3, h4, .font-display, .font-mono {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D4D2CC;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #A8A29E;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

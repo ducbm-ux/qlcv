@@ -1,0 +1,400 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidPriority(p) {
+      return p in ['Cao', 'Trung bình', 'Thấp'];
+    }
+
+    function isValidTaskStatus(s) {
+      return s in ['Chưa thực hiện', 'Đang thực hiện', 'Chờ xử lý', 'Hoàn thành', 'Tạm hoãn'];
+    }
+
+    function isValidDomainColor(c) {
+      return c in ['brown', 'gold', 'silver', 'slate', 'emerald', 'amber'];
+    }
+
+    function isValidTaskView(v) {
+      return v in ['list', 'kanban', 'timeline', 'calendar'];
+    }
+
+    function isValidYearStatus(s) {
+      return s in ['Đang hoạt động', 'Lập kế hoạch', 'Đã khóa', 'Lưu trữ'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'defaultReminderDays', 'defaultPriority',
+          'density', 'defaultTaskView', 'browserNotifications', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'defaultYear', 'defaultReminderDays', 'defaultPriority',
+          'density', 'defaultTaskView', 'browserNotifications', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!data.keys().hasAny(['defaultYear']) || (data.defaultYear is number && data.defaultYear >= 1900 && data.defaultYear <= 2199))
+        && data.defaultReminderDays is number && data.defaultReminderDays in [2, 3, 5, 7]
+        && data.defaultPriority is string && isValidPriority(data.defaultPriority)
+        && data.density is string && data.density in ['comfortable', 'compact']
+        && data.defaultTaskView is string && isValidTaskView(data.defaultTaskView)
+        && data.browserNotifications is bool
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidManagedYear(data, yearId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'year', 'name', 'startDate', 'endDate',
+          'status', 'notes', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'year', 'name', 'startDate', 'endDate',
+          'status', 'notes', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == yearId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.year is number && data.year >= 1900 && data.year <= 2199
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.startDate is string && data.startDate.size() >= 10 && data.startDate.size() <= 32
+        && data.endDate is string && data.endDate.size() >= 10 && data.endDate.size() <= 32
+        && data.endDate >= data.startDate
+        && data.status is string && isValidYearStatus(data.status)
+        && data.notes is string && data.notes.size() <= 2000
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidDomain(data, domainId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'code', 'name', 'description', 'colorKey',
+          'isCore', 'order', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'code', 'name', 'description', 'colorKey',
+          'isCore', 'order', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == domainId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.description is string && data.description.size() <= 2000
+        && data.colorKey is string && isValidDomainColor(data.colorKey)
+        && data.isCore is bool
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidTask(data, taskId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'code', 'title', 'domainId', 'description',
+          'startDate', 'initialDueDate', 'currentDueDate', 'priority', 'status',
+          'manualProgress', 'stages', 'extensions', 'workNotes', 'pauseHistory',
+          'attachments', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'code', 'title', 'domainId', 'managementYear', 'description',
+          'startDate', 'initialDueDate', 'currentDueDate', 'actualCompletedDate',
+          'priority', 'status', 'manualProgress', 'notesSummary', 'waitingReason', 'waitingSince',
+          'sourceTemplateId', 'sourceTemplateName', 'pauseReason',
+          'pausedAt', 'stages', 'extensions', 'workNotes', 'pauseHistory',
+          'attachments', 'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == taskId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 64
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && isValidId(data.domainId)
+        && (!data.keys().hasAny(['managementYear']) || (data.managementYear is number && data.managementYear >= 1900 && data.managementYear <= 2199))
+        && data.description is string && data.description.size() <= 5000
+        && data.startDate is string && data.startDate.size() >= 10 && data.startDate.size() <= 32
+        && data.initialDueDate is string && data.initialDueDate.size() >= 10 && data.initialDueDate.size() <= 32
+        && data.currentDueDate is string && data.currentDueDate.size() >= 10 && data.currentDueDate.size() <= 32
+        && (!data.keys().hasAny(['actualCompletedDate']) || (data.actualCompletedDate is string && data.actualCompletedDate.size() <= 32))
+        && data.priority is string && isValidPriority(data.priority)
+        && data.status is string && isValidTaskStatus(data.status)
+        && data.manualProgress is number && data.manualProgress >= 0 && data.manualProgress <= 100
+        && (!data.keys().hasAny(['notesSummary']) || (data.notesSummary is string && data.notesSummary.size() <= 3000))
+        && (!data.keys().hasAny(['waitingReason']) || (data.waitingReason is string && data.waitingReason.size() <= 1000))
+        && (!data.keys().hasAny(['waitingSince']) || (data.waitingSince is string && data.waitingSince.size() <= 64))
+        && (!data.keys().hasAny(['sourceTemplateId']) || (data.sourceTemplateId is string && data.sourceTemplateId.size() <= 128))
+        && (!data.keys().hasAny(['sourceTemplateName']) || (data.sourceTemplateName is string && data.sourceTemplateName.size() <= 300))
+        && (!data.keys().hasAny(['pauseReason']) || (data.pauseReason is string && data.pauseReason.size() <= 1000))
+        && (!data.keys().hasAny(['pausedAt']) || (data.pausedAt is string && data.pausedAt.size() <= 64))
+        && data.stages is list && data.stages.size() <= 100 && (data.stages.size() == 0 || data.stages[0] is map)
+        && data.extensions is list && data.extensions.size() <= 50 && (data.extensions.size() == 0 || data.extensions[0] is map)
+        && data.workNotes is list && data.workNotes.size() <= 200 && (data.workNotes.size() == 0 || data.workNotes[0] is map)
+        && data.pauseHistory is list && data.pauseHistory.size() <= 50 && (data.pauseHistory.size() == 0 || data.pauseHistory[0] is map)
+        && data.attachments is list && data.attachments.size() <= 30 && (data.attachments.size() == 0 || data.attachments[0] is map)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidWorkTemplate(data, templateId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'name', 'domainId', 'description', 'defaultNotes',
+          'defaultPriority', 'isFrequent', 'stages', 'usageCount',
+          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'domainId', 'description', 'defaultNotes',
+          'defaultPriority', 'isFrequent', 'stages', 'usageCount',
+          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == templateId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && isValidId(data.domainId)
+        && data.description is string && data.description.size() <= 5000
+        && data.defaultNotes is string && data.defaultNotes.size() <= 3000
+        && data.defaultPriority is string && isValidPriority(data.defaultPriority)
+        && data.isFrequent is bool
+        && data.stages is list && data.stages.size() <= 100 && (data.stages.size() == 0 || data.stages[0] is map)
+        && data.usageCount is number && data.usageCount >= 0 && data.usageCount <= 1000000
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidExamReminder(data, reminderId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'examDate', 'startTime', 'location',
+          'notes', 'seen', 'cancelled', 'notifiedKey', 'createdAt', 'updatedAt',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'examFormat', 'examDate', 'startTime', 'endTime',
+          'location', 'proctor', 'notes', 'linkedTaskId', 'seen', 'cancelled',
+          'completed', 'completedAt', 'notifiedKey', 'createdAt', 'updatedAt',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == reminderId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && (!data.keys().hasAny(['examFormat']) || (data.examFormat is string && data.examFormat.size() <= 80))
+        && data.examDate is string && data.examDate.size() >= 10 && data.examDate.size() <= 32
+        && data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 16
+        && (!data.keys().hasAny(['endTime']) || (data.endTime is string && data.endTime.size() <= 16))
+        && data.location is string && data.location.size() <= 240
+        && (!data.keys().hasAny(['proctor']) || (data.proctor is string && data.proctor.size() <= 200))
+        && data.notes is string && data.notes.size() <= 2000
+        && (!data.keys().hasAny(['linkedTaskId']) || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128))
+        && data.seen is bool
+        && data.cancelled is bool
+        && (!data.keys().hasAny(['completed']) || data.completed is bool)
+        && (!data.keys().hasAny(['completedAt']) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && data.notifiedKey is string && data.notifiedKey.size() <= 160
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidActivityLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'timestamp', 'actionType', 'summary', 'details', 'actorName', 'serverCreatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'timestamp', 'actionType', 'summary', 'details',
+          'taskId', 'taskCode', 'taskTitle', 'domainId', 'stageId', 'stageTitle',
+          'actorName', 'serverCreatedAt'
+        ])
+        && isValidId(data.id) && data.id == logId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.timestamp is string && data.timestamp.size() >= 1 && data.timestamp.size() <= 64
+        && data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 64
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400
+        && data.details is string && data.details.size() <= 3000
+        && (!data.keys().hasAny(['taskId']) || (data.taskId is string && data.taskId.size() <= 128))
+        && (!data.keys().hasAny(['taskCode']) || (data.taskCode is string && data.taskCode.size() <= 64))
+        && (!data.keys().hasAny(['taskTitle']) || (data.taskTitle is string && data.taskTitle.size() <= 300))
+        && (!data.keys().hasAny(['domainId']) || (data.domainId is string && data.domainId.size() <= 128))
+        && (!data.keys().hasAny(['stageId']) || (data.stageId is string && data.stageId.size() <= 128))
+        && (!data.keys().hasAny(['stageTitle']) || (data.stageTitle is string && data.stageTitle.size() <= 240))
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.serverCreatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().serverCreatedAt == request.time
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && incoming().serverUpdatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'defaultYear', 'defaultReminderDays', 'defaultPriority',
+          'density', 'defaultTaskView', 'browserNotifications', 'serverUpdatedAt'
+        ]);
+      allow delete: if false;
+
+      match /years/{yearId} {
+        allow get: if isValidId(userId) && isValidId(yearId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(yearId) && isOwner(userId)
+          && isValidManagedYear(incoming(), yearId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(yearId) && isOwner(userId)
+          && isValidManagedYear(incoming(), yearId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().year == existing().year
+          && incoming().createdAt == existing().createdAt
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'startDate', 'endDate', 'status', 'notes', 'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(yearId) && isOwner(userId);
+      }
+
+      match /domains/{domainId} {
+        allow get: if isValidId(userId) && isValidId(domainId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(domainId) && isOwner(userId)
+          && isValidDomain(incoming(), domainId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(domainId) && isOwner(userId)
+          && isValidDomain(incoming(), domainId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'description', 'colorKey', 'order', 'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(domainId) && isOwner(userId)
+          && existing().isCore == false;
+      }
+
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(taskId) && isOwner(userId)
+          && isValidTask(incoming(), taskId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId));
+        allow update: if isValidId(userId) && isValidId(taskId) && isOwner(userId)
+          && isValidTask(incoming(), taskId)
+          && !(existing().status == 'Hoàn thành' && incoming().status == 'Tạm hoãn')
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().code == existing().code
+          && incoming().initialDueDate == existing().initialDueDate
+          && incoming().createdAt == existing().createdAt
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'domainId', 'managementYear', 'description', 'startDate', 'currentDueDate',
+            'actualCompletedDate', 'priority', 'status', 'manualProgress',
+            'notesSummary', 'waitingReason', 'waitingSince', 'pauseReason', 'pausedAt',
+            'stages', 'extensions', 'workNotes', 'pauseHistory', 'attachments',
+            'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      match /templates/{templateId} {
+        allow get: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(templateId) && isOwner(userId)
+          && isValidWorkTemplate(incoming(), templateId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId));
+        allow update: if isValidId(userId) && isValidId(templateId) && isOwner(userId)
+          && isValidWorkTemplate(incoming(), templateId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'domainId', 'description', 'defaultNotes', 'defaultPriority',
+            'isFrequent', 'stages', 'usageCount', 'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(templateId) && isOwner(userId);
+      }
+
+      match /examReminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(reminderId) && isOwner(userId)
+          && isValidExamReminder(incoming(), reminderId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(reminderId) && isOwner(userId)
+          && isValidExamReminder(incoming(), reminderId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'examFormat', 'examDate', 'startTime', 'endTime', 'location',
+            'proctor', 'notes', 'linkedTaskId', 'seen', 'cancelled', 'completed',
+            'completedAt', 'notifiedKey', 'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+      }
+
+      match /activityLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(logId) && isOwner(userId)
+          && isValidActivityLog(incoming(), logId)
+          && incoming().serverCreatedAt == request.time;
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}
