@@ -51,6 +51,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     openTaskDetail,
     openExamReminderDetail,
     authUser,
+    authError,
     cloudSyncStatus,
     signInWithGoogle,
     signOutGoogle,
@@ -369,6 +370,26 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       : 'Chế độ ngoại tuyến / Cục bộ'}
                   </p>
                 </div>
+                {!authUser && authError && (
+                  <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B] space-y-1.5">
+                    <p className="font-semibold leading-snug">{authError.title}</p>
+                    {authError.missingDomain && (
+                      <p className="font-mono break-all text-[#7F1D1D]">
+                        Thiếu domain: {authError.missingDomain}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        setActiveNav('settings-cloud-sync');
+                      }}
+                      className="text-[11px] font-semibold text-[#730202] hover:underline"
+                    >
+                      Xem hướng dẫn khắc phục →
+                    </button>
+                  </div>
+                )}
                 {authUser ? (
                   <button
                     type="button"

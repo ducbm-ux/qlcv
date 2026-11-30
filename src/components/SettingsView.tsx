@@ -1,27 +1,36 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Bell,
   CalendarPlus,
   CalendarRange,
+  Check,
+  CheckCircle2,
   ChevronRight,
   Cloud,
+  Copy,
   CopyPlus,
   DatabaseBackup,
   Download,
   Edit3,
+  ExternalLink,
   Eye,
   FileSpreadsheet,
   FolderPlus,
   Layers,
   Lock,
+  LogOut,
+  RefreshCw,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
   Star,
   Trash2,
   Unlock,
   Upload,
 } from 'lucide-react';
+import { FIREBASE_PUBLIC_INFO } from '../firebase';
 import { useWork } from '../context/WorkContext';
 import {
   AppWorkspaceState,
@@ -78,7 +87,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
     importTasksBatch,
     authUser,
     cloudSyncStatus,
+    authError,
+    domainAuthStatus,
+    isCheckingAuthDomains,
+    clearAuthError,
+    recheckAuthorizedDomains,
     signInWithGoogle,
+    signOutGoogle,
     syncLocalToCloud,
     pushToast,
   } = useWork();
@@ -105,6 +120,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
 
   const [pendingRestoreState, setPendingRestoreState] = useState<AppWorkspaceState | null>(null);
   const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+
+  const handleCopyDomain = async (domain: string) => {
+    try {
+      await navigator.clipboard.writeText(domain);
+      setCopiedDomain(domain);
+      pushToast('success', `Đã sao chép tên miền "${domain}".`);
+      setTimeout(() => {
+        setCopiedDomain((prev) => (prev === domain ? null : prev));
+      }, 2500);
+    } catch {
+      pushToast('info', `Vui lòng sao chép thủ công tên miền: ${domain}`);
+    }
+  };
 
   const sortedYears = useMemo(
     () => sortManagedYearsNewestFirst(state.managedYears),
@@ -196,10 +225,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const res = await importTasksFromExcel(file, state.domains, state.tasks);
+    const res = await importTasksFromExcel(file, state.domains, state.tasks, state.taskCounters);
     setImportErrors(res.errors);
     if (res.imported.length > 0) {
-      importTasksBatch(res.imported);
+      await importTasksBatch(res.imported);
     } else {
       pushToast('error', 'Không nhập được công việc nào từ tệp Excel.');
     }
@@ -936,33 +965,223 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
       {/* 3B. Đồng bộ cơ sở dữ liệu Cloud Firestore */}
       {section === 'settings-cloud-sync' && (
       <section aria-label="Đồng bộ cơ sở dữ liệu Cloud Firestore" className="bg-white border border-[#E2E1DC] rounded-xl p-5 space-y-4">
-          <h2 className="font-display text-base font-bold text-[#3E2723] flex items-center gap-2">
-            <Cloud className="w-4 h-4 text-[#B8860B]" />
-            <span>Đồng bộ cơ sở dữ liệu Cloud Firestore</span>
-          </h2>
-          <p className="text-xs text-[#64748B] leading-relaxed">
-            Kết nối tài khoản Google để lưu trữ và đồng bộ dữ liệu công việc theo thời gian thực trên nhiều thiết bị.
-          </p>
-          <div className="bg-[#FAF9F6] border border-[#E2E1DC] rounded-lg p-3.5 text-xs space-y-1">
-            <p>
-              Trạng thái:{' '}
-              <strong className="text-[#3E2723]">
-                {authUser
-                  ? `Đã kết nối (${authUser.email})`
-                  : 'Chưa đăng nhập (đang lưu cục bộ)'}
-              </strong>
-            </p>
-            <p className="text-[#64748B]">
-              Đồng bộ:{' '}
-              {cloudSyncStatus === 'synced'
-                ? 'Đã đồng bộ thời gian thực'
-                : cloudSyncStatus === 'syncing'
-                ? 'Đang đồng bộ...'
-                : cloudSyncStatus === 'error'
-                ? 'Có lỗi đồng bộ'
-                : 'Sẵn sàng khi đăng nhập'}
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-bold text-[#3E2723] flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-[#B8860B]" />
+                <span>Đồng bộ cơ sở dữ liệu Cloud Firestore</span>
+              </h2>
+              <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
+                Kết nối tài khoản Google để lưu trữ và đồng bộ dữ liệu công việc theo thời gian thực trên nhiều thiết bị.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isCheckingAuthDomains}
+              onClick={() => recheckAuthorizedDomains()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2] disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingAuthDomains ? 'animate-spin' : ''}`} />
+              <span>{isCheckingAuthDomains ? 'Đang kiểm tra...' : 'Kiểm tra lại tên miền'}</span>
+            </button>
           </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="bg-[#FAF9F6] border border-[#E2E1DC] rounded-lg p-3.5 text-xs space-y-1.5">
+              <p className="font-semibold text-[#3E2723]">Trạng thái kết nối</p>
+              <p>
+                Tài khoản:{' '}
+                <strong className="text-[#3E2723]">
+                  {authUser
+                    ? `${authUser.displayName || authUser.email} (${authUser.email})`
+                    : 'Chưa đăng nhập (đang lưu cục bộ)'}
+                </strong>
+              </p>
+              <p className="text-[#64748B]">
+                Đồng bộ:{' '}
+                {cloudSyncStatus === 'synced'
+                  ? 'Đã đồng bộ thời gian thực'
+                  : cloudSyncStatus === 'syncing'
+                  ? 'Đang đồng bộ...'
+                  : cloudSyncStatus === 'error'
+                  ? 'Có lỗi đồng bộ'
+                  : 'Sẵn sàng khi đăng nhập'}
+              </p>
+            </div>
+
+            <div
+              data-testid="firebase-config-diagnostics"
+              className="bg-[#FAF9F6] border border-[#E2E1DC] rounded-lg p-3.5 text-xs space-y-1.5"
+            >
+              <p className="font-semibold text-[#3E2723]">Thông số cấu hình Firebase Auth</p>
+              <p className="text-[#44403C]">
+                Project ID:{' '}
+                <span className="font-mono font-semibold text-[#3E2723]">
+                  {FIREBASE_PUBLIC_INFO.projectId}
+                </span>
+              </p>
+              <p className="text-[#44403C] break-all">
+                Auth Domain:{' '}
+                <span className="font-mono font-semibold text-[#3E2723]">
+                  {FIREBASE_PUBLIC_INFO.authDomain}
+                </span>
+              </p>
+              <p className="text-[#44403C] break-all">
+                Tên miền hiện tại:{' '}
+                <span className="font-mono font-semibold text-[#3E2723]">
+                  {domainAuthStatus?.normalizedHostname ||
+                    (typeof window !== 'undefined' ? window.location.hostname : '—')}
+                </span>{' '}
+                {domainAuthStatus && !domainAuthStatus.fetchFailed && (
+                  domainAuthStatus.isAuthorized ? (
+                    <span className="inline-flex items-center gap-1 ml-1 text-[#15803D] font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Đã cấp phép
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 ml-1 text-[#DC2626] font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      Chưa có trong Authorized domains
+                    </span>
+                  )
+                )}
+              </p>
+            </div>
+          </div>
+
+          {(authError || (domainAuthStatus && !domainAuthStatus.fetchFailed && !domainAuthStatus.isAuthorized)) && (
+            <div
+              role="alert"
+              data-testid="firebase-auth-domain-alert"
+              className="bg-[#FEF2F2] border border-[#FECACA] rounded-xl p-4 space-y-3 text-xs text-[#7F1D1D]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-bold text-[#730202]">
+                      {authError
+                        ? authError.title
+                        : `Tên miền "${domainAuthStatus?.normalizedHostname}" chưa nằm trong Authorized domains`}
+                    </p>
+                    <p className="leading-relaxed">
+                      {authError
+                        ? authError.message
+                        : 'Nếu đăng nhập Google từ tên miền này, Firebase sẽ trả về lỗi auth/unauthorized-domain cho tới khi quản trị viên bổ sung tên miền vào Firebase Authentication.'}
+                    </p>
+                    {authError?.code && (
+                      <p className="font-mono text-[11px] text-[#991B1B]">
+                        Mã lỗi Firebase: {authError.code}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {authError && (
+                  <button
+                    type="button"
+                    onClick={clearAuthError}
+                    className="text-[11px] font-medium underline text-[#991B1B] shrink-0"
+                  >
+                    Ẩn thông báo
+                  </button>
+                )}
+              </div>
+
+              {(authError?.missingDomain || domainAuthStatus?.missingDomain) && (() => {
+                const domainToAdd = authError?.missingDomain || domainAuthStatus?.missingDomain || '';
+                return (
+                  <div className="bg-white border border-[#FCA5A5] rounded-lg p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[11px] font-semibold text-[#5C4033] block">
+                          Tên miền cần bổ sung vào Authorized domains:
+                        </span>
+                        <span
+                          data-testid="missing-authorized-domain-value"
+                          className="font-mono text-xs font-bold text-[#730202] break-all"
+                        >
+                          {domainToAdd}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDomain(domainToAdd)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+                        >
+                          {copiedDomain === domainToAdd ? (
+                            <Check className="w-3.5 h-3.5 text-[#15803D]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedDomain === domainToAdd ? 'Đã sao chép' : 'Sao chép tên miền'}</span>
+                        </button>
+                        <a
+                          href={FIREBASE_PUBLIC_INFO.consoleAuthSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium bg-[#730202] text-white rounded-lg hover:bg-[#560101]"
+                        >
+                          <span>Mở Firebase Auth Settings</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] text-[#44403C]">
+                      <li>
+                        Truy cập Firebase Console dự án{' '}
+                        <span className="font-mono font-semibold">{FIREBASE_PUBLIC_INFO.projectId}</span>{' '}
+                        → <strong>Authentication</strong> → <strong>Settings</strong> → <strong>Authorized domains</strong>.
+                      </li>
+                      <li>
+                        Nhấn <strong>Add domain</strong>, dán chính xác{' '}
+                        <span className="font-mono font-semibold">{domainToAdd}</span> và nhấn <strong>Add</strong>.
+                      </li>
+                      <li>
+                        Quay lại trang web, nhấn <strong>Kiểm tra lại tên miền</strong> và đăng nhập Google lại.
+                      </li>
+                    </ol>
+                  </div>
+                );
+              })()}
+
+              {authError && !authError.missingDomain && authError.troubleshootingSteps.length > 0 && (
+                <ul className="list-disc list-inside space-y-1 text-[11px] text-[#44403C] bg-white border border-[#FCA5A5] rounded-lg p-3">
+                  {authError.troubleshootingSteps.map((step, idx) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ul>
+              )}
+
+              {domainAuthStatus && domainAuthStatus.authorizedDomains.length > 0 && (
+                <div className="pt-1">
+                  <p className="text-[11px] font-semibold text-[#5C4033] mb-1">
+                    Danh sách Authorized domains hiện có trên dự án Firebase ({domainAuthStatus.authorizedDomains.length}):
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {domainAuthStatus.authorizedDomains.map((dom) => (
+                      <span
+                        key={dom}
+                        className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-[#E2E1DC] text-[#3E2723]"
+                      >
+                        {dom}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {domainAuthStatus && domainAuthStatus.isAuthorized && !authError && (
+            <div className="bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg p-3 text-xs text-[#166534] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
+              <span>
+                Tên miền <strong className="font-mono">{domainAuthStatus.normalizedHostname}</strong> đã nằm trong danh sách Authorized domains và sẵn sàng đăng nhập Google.
+              </span>
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-2.5">
             {!authUser ? (
               <button
@@ -973,13 +1192,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
                 Đăng nhập Google &amp; Đồng bộ ngay
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={syncLocalToCloud}
-                className="px-4 py-2 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723]"
-              >
-                Đẩy dữ liệu hiện tại lên Cloud
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={syncLocalToCloud}
+                  className="px-4 py-2 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723]"
+                >
+                  Đẩy dữ liệu hiện tại lên Cloud
+                </button>
+                <button
+                  type="button"
+                  onClick={signOutGoogle}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Đăng xuất Google</span>
+                </button>
+              </>
             )}
           </div>
       </section>

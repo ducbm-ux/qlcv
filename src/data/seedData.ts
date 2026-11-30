@@ -8,6 +8,7 @@ import {
   ActivityLog,
   UserSettings,
 } from '../types/work';
+import { reconcileTaskCounters } from '../utils/taskCode';
 
 export const CORE_DOMAINS: WorkDomain[] = [
   {
@@ -1192,6 +1193,7 @@ export function createInitialSeedState(): AppWorkspaceState {
     domains: CORE_DOMAINS,
     managedYears: INITIAL_MANAGED_YEARS,
     tasks,
+    taskCounters: reconcileTaskCounters({}, tasks, INITIAL_MANAGED_YEARS),
     templates: INITIAL_WORK_TEMPLATES,
     examReminders,
     activityLogs,

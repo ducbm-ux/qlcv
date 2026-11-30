@@ -681,7 +681,7 @@ export function createExamScheduleTemplateWorkbook(): XLSX.WorkBook {
     ['Cán bộ coi thi', 'Không', 'Tên một hoặc nhiều cán bộ (ngăn cách bằng dấu phẩy ","). Hệ thống kiểm tra trùng lịch coi thi.', 'Bùi Minh Đức, Nguyễn Thị Lan'],
     ['Trạng thái', 'Không', 'Chỉ nhận: Sắp diễn ra (mặc định nếu để trống), Đã hoàn thành, Đã hủy. Lịch Đã hủy không tạo nhắc 24h.', 'Sắp diễn ra'],
     ['Ghi chú', 'Không', 'Ghi chú tổ chức thi, coi thi (tối đa 2000 ký tự).', 'Chuẩn bị túi đề và danh sách phòng thi'],
-    ['Mã công việc liên kết', 'Không', 'Mã công việc thuộc mảng Khảo thí trong hệ thống (nếu muốn liên kết tự động).', 'KT-2026-01'],
+    ['Mã công việc liên kết', 'Không', 'Mã công việc thuộc mảng Khảo thí trong hệ thống (nếu muốn liên kết tự động).', 'CV-2026-004'],
   ];
   const wsGuide = XLSX.utils.aoa_to_sheet(guideData);
   wsGuide['!cols'] = [{ wch: 26 }, { wch: 14 }, { wch: 62 }, { wch: 30 }];

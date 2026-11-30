@@ -13,7 +13,6 @@ import {
   addDaysToIsoDate,
   diffDaysBetweenDates,
   DraftStageFromTemplate,
-  generateUniqueTaskCode,
   getEffectiveCreationYear,
   getTaskManagementYear,
   getVietnamTodayIso,
@@ -22,6 +21,7 @@ import {
   recalculateDraftStagesForStartDate,
   sortManagedYearsNewestFirst,
 } from '../utils/workRules';
+import { getNextTaskCodePreview } from '../utils/taskCode';
 
 interface TaskFormModalProps {
   open: boolean;
@@ -59,6 +59,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [draftStages, setDraftStages] = useState<DraftStageFromTemplate[]>([]);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const sortedTemplates = useMemo(() => {
     return [...(state.templates || [])].sort((a, b) => {
@@ -111,6 +112,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setDraftStages([]);
     }
     setError('');
+    setIsSubmitting(false);
   }, [
     open,
     editingTask,
@@ -131,7 +133,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 
   const previewCode = editingTask
     ? editingTask.code
-    : generateUniqueTaskCode(state.tasks, managementYear);
+    : getNextTaskCodePreview(managementYear, state.taskCounters, state.tasks).code;
 
   const effectiveStatus = editingTask && editingTask.stages.length > 0 ? editingTask.status : status;
 
@@ -213,8 +215,9 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
     e.target.value = '';
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!title.trim()) {
       setError('Vui lòng nhập tên công việc.');
       return;
@@ -277,27 +280,32 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             notes: s.notes.trim(),
           }));
 
-      const created = createTask({
-        title,
-        domainId,
-        managementYear,
-        description,
-        startDate,
-        initialDueDate,
-        priority,
-        status,
-        notesSummary,
-        waitingReason: status === 'Chờ xử lý' ? waitingReason.trim() : undefined,
-        sourceTemplateId:
-          createMode === 'template' && selectedTemplateId ? selectedTemplateId : undefined,
-        sourceTemplateName:
-          createMode === 'template' && selectedTemplateName ? selectedTemplateName : undefined,
-        attachments,
-        stages: stagesToCreate,
-      });
-      if (created) {
-        onClose();
-        openTaskDetail(created.id);
+      setIsSubmitting(true);
+      try {
+        const created = await createTask({
+          title,
+          domainId,
+          managementYear,
+          description,
+          startDate,
+          initialDueDate,
+          priority,
+          status,
+          notesSummary,
+          waitingReason: status === 'Chờ xử lý' ? waitingReason.trim() : undefined,
+          sourceTemplateId:
+            createMode === 'template' && selectedTemplateId ? selectedTemplateId : undefined,
+          sourceTemplateName:
+            createMode === 'template' && selectedTemplateName ? selectedTemplateName : undefined,
+          attachments,
+          stages: stagesToCreate,
+        });
+        if (created) {
+          onClose();
+          openTaskDetail(created.id);
+        }
+      } finally {
+        setIsSubmitting(false);
       }
     }
   };
@@ -316,8 +324,21 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
               {editingTask ? 'CHỈNH SỬA THÔNG TIN CÔNG VIỆC' : 'THÊM CÔNG VIỆC'}
             </h2>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Mã công việc tự động:{' '}
-              <span className="font-mono font-semibold text-[#5C4033]">{previewCode}</span>
+              {editingTask ? (
+                <>
+                  Mã công việc cố định:{' '}
+                  <span data-testid="task-form-code-preview" className="font-mono font-semibold text-[#5C4033]">
+                    {previewCode}
+                  </span>
+                </>
+              ) : (
+                <>
+                  Tự động cấp khi lưu theo năm {managementYear} · Dự kiến:{' '}
+                  <span data-testid="task-form-code-preview" className="font-mono font-semibold text-[#5C4033]">
+                    {previewCode}
+                  </span>
+                </>
+              )}
             </p>
           </div>
           <button
@@ -449,12 +470,20 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#3E2723] mb-1">Mã công việc</label>
+              <label htmlFor="task-auto-code" className="block text-xs font-medium text-[#3E2723] mb-1">
+                Mã công việc (tự động)
+              </label>
               <input
+                id="task-auto-code"
                 type="text"
                 readOnly
                 value={previewCode}
-                className="w-full px-3 py-2 text-xs font-mono bg-[#F6F5F2] border border-[#DCD8CF] rounded-lg text-[#5C4033]"
+                title={
+                  editingTask
+                    ? 'Mã công việc được giữ nguyên cố định trong suốt vòng đời công việc'
+                    : `Mã công việc sẽ tự động cấp theo cấu trúc CV-${managementYear}-Thứ tự khi lưu`
+                }
+                className="w-full px-3 py-2 text-xs font-mono font-semibold bg-[#F6F5F2] border border-[#DCD8CF] rounded-lg text-[#5C4033]"
               />
             </div>
             <div>
@@ -852,9 +881,14 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723]"
+              disabled={isSubmitting}
+              className="px-5 py-2 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723] disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              {editingTask ? 'Lưu thay đổi' : 'Lưu công việc'}
+              {isSubmitting
+                ? 'Đang cấp mã & lưu...'
+                : editingTask
+                ? 'Lưu thay đổi'
+                : 'Lưu công việc'}
             </button>
           </div>
         </form>

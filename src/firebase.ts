@@ -1,14 +1,72 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  DomainAuthorizationStatus,
+  evaluateDomainAuthorization,
+  normalizeHostname,
+} from './utils/firebaseAuthDiagnostics';
 
 const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+auth.useDeviceLanguage();
+
+// Persist session reliably across reloads without altering auth security guarantees
+setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Some strict private browser contexts may fall back to default persistence
+});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const FIREBASE_PUBLIC_INFO = {
+  projectId: firebaseConfig.projectId,
+  authDomain: firebaseConfig.authDomain,
+  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+  hasOAuthClientId: Boolean(firebaseConfig.oAuthClientId),
+  consoleAuthSettingsUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`,
+} as const;
+
+export async function checkProjectAuthorizedDomains(): Promise<DomainAuthorizationStatus> {
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+  const normalizedHostname = normalizeHostname(currentHost);
+  const fallback: DomainAuthorizationStatus = {
+    checked: true,
+    fetchFailed: true,
+    normalizedHostname,
+    isAuthorized: false,
+    missingDomain: null,
+    authorizedDomains: [],
+    checkedAt: new Date().toISOString(),
+  };
+
+  if (!firebaseConfig.apiKey) return fallback;
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      { method: 'GET' }
+    );
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as { authorizedDomains?: unknown };
+    if (!Array.isArray(data.authorizedDomains)) return fallback;
+    const domains = data.authorizedDomains.filter(
+      (item): item is string => typeof item === 'string' && item.trim().length > 0
+    );
+    return evaluateDomainAuthorization(currentHost, domains);
+  } catch {
+    return fallback;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

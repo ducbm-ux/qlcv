@@ -19,6 +19,7 @@ import {
   YearFilterValue,
   YearStatus,
 } from '../types/work';
+import { getNextTaskCodePreview } from './taskCode';
 
 export function formatIsoDateLocal(date: Date): string {
   const y = date.getFullYear();
@@ -381,21 +382,10 @@ export function generateUniqueDomainCode(domains: Pick<WorkDomain, 'code'>[]): s
 
 export function generateUniqueTaskCode(
   tasks: Pick<WorkTask, 'code'>[],
-  year: number
+  year: number,
+  counters?: Record<string, number>
 ): string {
-  const prefix = `CV-${year}-`;
-  const existing = new Set(tasks.map((t) => t.code.toUpperCase()));
-  let seq = 1;
-  for (const t of tasks) {
-    if (t.code.toUpperCase().startsWith(prefix)) {
-      const n = Number(t.code.slice(prefix.length));
-      if (Number.isFinite(n) && n >= seq) seq = n + 1;
-    }
-  }
-  while (existing.has(`${prefix}${String(seq).padStart(3, '0')}`)) {
-    seq += 1;
-  }
-  return `${prefix}${String(seq).padStart(3, '0')}`;
+  return getNextTaskCodePreview(year, counters, tasks).code;
 }
 
 export interface ExamReminderComputed {

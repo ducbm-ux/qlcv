@@ -28,10 +28,10 @@ import {
   AnnualReportSummary,
   calculateTaskProgress,
   formatDisplayDate,
-  generateUniqueTaskCode,
   getTaskManagementYear,
   getTaskSnapshotForYear,
 } from './workRules';
+import { allocateNextTaskCode, reconcileTaskCounters } from './taskCode';
 
 function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -195,22 +195,32 @@ export function downloadExcelTemplate(domains: WorkDomain[]) {
 export async function importTasksFromExcel(
   file: File,
   domains: WorkDomain[],
-  existingTasks: WorkTask[]
-): Promise<{ imported: WorkTask[]; errors: string[] }> {
+  existingTasks: WorkTask[],
+  existingCounters?: Record<string, number>
+): Promise<{ imported: WorkTask[]; errors: string[]; nextCounters: Record<string, number> }> {
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
   const firstSheetName = wb.SheetNames[0];
   if (!firstSheetName) {
-    return { imported: [], errors: ['Tệp Excel không có sheet dữ liệu nào.'] };
+    return {
+      imported: [],
+      errors: ['Tệp Excel không có sheet dữ liệu nào.'],
+      nextCounters: reconcileTaskCounters(existingCounters, existingTasks),
+    };
   }
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[firstSheetName]);
   if (rows.length === 0) {
-    return { imported: [], errors: ['Sheet dữ liệu trống, không có dòng công việc nào.'] };
+    return {
+      imported: [],
+      errors: ['Sheet dữ liệu trống, không có dòng công việc nào.'],
+      nextCounters: reconcileTaskCounters(existingCounters, existingTasks),
+    };
   }
 
   const imported: WorkTask[] = [];
   const errors: string[] = [];
   const runningTasks = [...existingTasks];
+  let runningCounters = reconcileTaskCounters(existingCounters, existingTasks);
   const validPriorities: PriorityLevel[] = ['Cao', 'Trung bình', 'Thấp'];
   const validStatuses: TaskStatus[] = [
     'Chưa thực hiện',
@@ -278,7 +288,9 @@ export async function importTasksFromExcel(
       Number.isFinite(rawMgmtYear) && rawMgmtYear >= 1900 && rawMgmtYear <= 2199
         ? rawMgmtYear
         : startYear;
-    const code = generateUniqueTaskCode(runningTasks, managementYear);
+    const alloc = allocateNextTaskCode(managementYear, runningCounters, runningTasks);
+    const code = alloc.code;
+    runningCounters = alloc.nextCounters;
     const nowIso = new Date().toISOString();
 
     const newTask: WorkTask = {
@@ -309,7 +321,7 @@ export async function importTasksFromExcel(
     imported.push(newTask);
   });
 
-  return { imported, errors };
+  return { imported, errors, nextCounters: runningCounters };
 }
 
 /**
@@ -720,6 +732,7 @@ export function parseBackupJson(rawText: string): { ok: boolean; state?: AppWork
       state: {
         ...candidate,
         tasks: normalizedTasks,
+        taskCounters: reconcileTaskCounters(candidate.taskCounters, normalizedTasks, derivedYears),
         managedYears: derivedYears,
       } as AppWorkspaceState,
     };

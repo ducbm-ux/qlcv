@@ -8,6 +8,8 @@
 5. `ActivityLog` entries are append-only (`create` and `read` only; updates and silent deletes are denied).
 6. All string fields enforce explicit `.size()` upper bounds and array fields enforce `.size() <= MAX` limits.
 7. List queries on subcollections explicitly check `resource.data.ownerId == request.auth.uid`.
+8. `TaskYearCounter` documents under `/users/{userId}/taskCounters/{counterId}` enforce monotonically non-decreasing `lastSequence >= existing().lastSequence` and deny deletes (`allow delete: if false`) so deleted task codes are never reused.
+9. `WorkTask.code` is immutable once created (`incoming().code == existing().code`).
 
 ## 2. Dirty Dozen Attack Payloads (All Must Return PERMISSION_DENIED)
 1. Unauthenticated read/write to `/users/uid1/tasks/t1`.

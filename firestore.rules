@@ -229,6 +229,22 @@ service cloud.firestore {
         && data.serverUpdatedAt is timestamp;
     }
 
+    function isValidTaskYearCounter(data, counterId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'year', 'lastSequence', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'year', 'lastSequence', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == counterId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.year is number && data.year >= 1900 && data.year <= 2199
+        && data.lastSequence is number && data.lastSequence >= 0 && data.lastSequence <= 10000000
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
     function isValidActivityLog(data, logId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'timestamp', 'actionType', 'summary', 'details', 'actorName', 'serverCreatedAt'
@@ -339,6 +355,27 @@ service cloud.firestore {
             'updatedAt', 'serverUpdatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      match /taskCounters/{counterId} {
+        allow get: if isValidId(userId) && isValidId(counterId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(counterId) && isOwner(userId)
+          && isValidTaskYearCounter(incoming(), counterId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(counterId) && isOwner(userId)
+          && isValidTaskYearCounter(incoming(), counterId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().year == existing().year
+          && incoming().lastSequence >= existing().lastSequence
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastSequence', 'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if false;
       }
 
       match /templates/{templateId} {

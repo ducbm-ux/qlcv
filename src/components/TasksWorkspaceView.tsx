@@ -113,6 +113,7 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
   const [extendTarget, setExtendTarget] = useState<WorkTask | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<WorkTask | null>(null);
   const [editDomainModalOpen, setEditDomainModalOpen] = useState(false);
+  const [duplicatingTaskId, setDuplicatingTaskId] = useState<string | null>(null);
 
   const linkedExamsByTaskId = useMemo(() => {
     const map = new Map<string, ExamReminder[]>();
@@ -690,19 +691,20 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[1050px]">
+              <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="bg-[#FAF9F6] border-b border-[#E2E1DC] text-[11px] font-semibold text-[#5C4033]">
-                    <th className="py-3 pl-4 pr-2 w-12">STT</th>
-                    <th className="py-3 px-3">Tên công việc</th>
-                    <th className="py-3 px-3">Mảng công việc</th>
-                    <th className="py-3 px-3">Ngày bắt đầu</th>
-                    <th className="py-3 px-3">Hạn hoàn thành</th>
-                    <th className="py-3 px-3 w-40">Tiến độ &amp; Thanh tiến độ</th>
-                    <th className="py-3 px-3">Trạng thái</th>
-                    <th className="py-3 px-3">Ưu tiên</th>
-                    <th className="py-3 px-3 text-center">Công đoạn</th>
-                    <th className="py-3 pl-3 pr-4 text-right">Thao tác</th>
+                    <th className="py-3 pl-3 pr-1 w-9">STT</th>
+                    <th className="py-3 px-1.5 whitespace-nowrap">Mã CV</th>
+                    <th className="py-3 px-2 min-w-[160px] max-w-[225px]">Tên công việc</th>
+                    <th className="py-3 px-1.5 whitespace-nowrap">Mảng CV</th>
+                    <th className="py-3 px-1.5 whitespace-nowrap">Bắt đầu</th>
+                    <th className="py-3 px-1.5 whitespace-nowrap">Hạn HT</th>
+                    <th className="py-3 px-1.5 w-20">Tiến độ</th>
+                    <th className="py-3 px-1.5 whitespace-nowrap">Trạng thái</th>
+                    <th className="py-3 px-1.5 whitespace-nowrap">Ưu tiên</th>
+                    <th className="py-3 px-1.5 text-center whitespace-nowrap">C.đoạn</th>
+                    <th className="py-3 pl-1.5 pr-3 text-right whitespace-nowrap">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F0EC]">
@@ -721,20 +723,28 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                         key={task.id}
                         className="hover:bg-[#FAF9F6] transition-colors"
                       >
-                        <td className={`${densityRowPad} pl-4 pr-2 font-mono text-xs tabular-nums text-[#64748B]`}>
+                        <td className={`${densityRowPad} pl-3 pr-1 font-mono text-xs tabular-nums text-[#64748B]`}>
                           {idx + 1}
                         </td>
-                        <td className={`${densityRowPad} px-3 max-w-xs`}>
+                        <td className={`${densityRowPad} px-1.5 whitespace-nowrap`}>
+                          <button
+                            type="button"
+                            onClick={() => openTaskDetail(task.id)}
+                            className="font-mono text-[11px] font-semibold text-[#6F4E37] hover:text-[#3E2723] hover:underline"
+                          >
+                            {task.code}
+                          </button>
+                        </td>
+                        <td className={`${densityRowPad} px-2 min-w-[160px] max-w-[225px]`}>
                           <button
                             type="button"
                             onClick={() => openTaskDetail(task.id)}
                             className="text-left group"
                           >
                             <span className="block text-xs font-semibold text-[#231F1D] group-hover:text-[#5C4033] group-hover:underline">
-                              <span className="font-mono text-[#6F4E37] mr-1.5">[{task.code}]</span>
                               {task.title}
                             </span>
-                            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#64748B] mt-0.5 font-mono">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#64748B] mt-0.5 mr-2 font-mono">
                               <span>Năm QL: {taskMgmtYear}</span>
                               {rowYearLocked && (
                                 <span className="inline-flex items-center gap-0.5 text-[#334155]">
@@ -770,40 +780,40 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                             )}
                           </button>
                         </td>
-                        <td className={`${densityRowPad} px-3 text-xs text-[#44403C] whitespace-nowrap`}>
-                          {domain?.name || 'Khác'}
+                        <td className={`${densityRowPad} px-1.5 text-[11px] text-[#44403C] max-w-[105px]`}>
+                          <span className="line-clamp-2">{domain?.name || 'Khác'}</span>
                         </td>
-                        <td className={`${densityRowPad} px-3 font-mono text-xs tabular-nums text-[#57534E] whitespace-nowrap`}>
+                        <td className={`${densityRowPad} px-1.5 font-mono text-[11px] tabular-nums text-[#57534E] whitespace-nowrap`}>
                           {formatDisplayDate(task.startDate)}
                         </td>
-                        <td className={`${densityRowPad} px-3 whitespace-nowrap`}>
-                          <span className="block font-mono text-xs tabular-nums font-medium text-[#3E2723]">
+                        <td className={`${densityRowPad} px-1.5 whitespace-nowrap`}>
+                          <span className="block font-mono text-[11px] tabular-nums font-medium text-[#3E2723]">
                             {formatDisplayDate(task.currentDueDate)}
                           </span>
                           <DeadlineStatusDisplay status={dl} />
                         </td>
-                        <td className={`${densityRowPad} px-3`}>
+                        <td className={`${densityRowPad} px-1.5`}>
                           <ProgressBar value={prog} status={task.status} />
                         </td>
-                        <td className={`${densityRowPad} px-3`}>
+                        <td className={`${densityRowPad} px-1.5 whitespace-nowrap`}>
                           <TaskStatusDisplay status={task.status} />
                         </td>
-                        <td className={`${densityRowPad} px-3`}>
+                        <td className={`${densityRowPad} px-1.5 whitespace-nowrap`}>
                           <PriorityDisplay priority={task.priority} />
                         </td>
-                        <td className={`${densityRowPad} px-3 text-center font-mono text-xs tabular-nums text-[#3E2723]`}>
+                        <td className={`${densityRowPad} px-1.5 text-center font-mono text-[11px] tabular-nums text-[#3E2723] whitespace-nowrap`}>
                           {task.stages.length > 0
                             ? `${task.stages.filter((s) => s.status === 'Hoàn thành').length}/${
                                 task.stages.length
                               }`
                             : '0'}
                         </td>
-                        <td className={`${densityRowPad} pl-3 pr-4`}>
-                          <div className="flex items-center justify-end gap-1">
+                        <td className={`${densityRowPad} pl-1.5 pr-3 whitespace-nowrap`}>
+                          <div className="flex items-center justify-end gap-0.5">
                             <button
                               type="button"
                               onClick={() => openTaskDetail(task.id)}
-                              className="px-2 py-1 text-xs font-medium border border-[#D6D3CD] rounded text-[#3E2723] hover:bg-[#F1F0EC]"
+                              className="px-1.5 py-1 text-[11px] font-medium border border-[#D6D3CD] rounded text-[#3E2723] hover:bg-[#F1F0EC]"
                             >
                               Chi tiết
                             </button>
@@ -813,9 +823,9 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                               onClick={() => onEditTask(task.id)}
                               aria-label={`Sửa công việc ${task.title}`}
                               title={rowYearLocked ? 'Năm quản lý đã khóa' : 'Chỉnh sửa'}
-                              className="p-1.5 border border-[#D6D3CD] rounded text-[#3E2723] hover:bg-[#F1F0EC] disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="p-1 border border-[#D6D3CD] rounded text-[#3E2723] hover:bg-[#F1F0EC] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              <Edit3 className="w-3.5 h-3.5" />
+                              <Edit3 className="w-3 h-3" />
                             </button>
                             <button
                               type="button"
@@ -823,9 +833,9 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                               onClick={() => setExtendTarget(task)}
                               aria-label={`Gia hạn công việc ${task.title}`}
                               title={rowYearLocked ? 'Năm quản lý đã khóa' : 'Gia hạn thời gian'}
-                              className="p-1.5 border border-[#D6D3CD] rounded text-[#B45309] hover:bg-[#FFFBEB] disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="p-1 border border-[#D6D3CD] rounded text-[#B45309] hover:bg-[#FFFBEB] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              <CalendarClock className="w-3.5 h-3.5" />
+                              <CalendarClock className="w-3 h-3" />
                             </button>
                             {task.status === 'Tạm hoãn' ? (
                               <button
@@ -834,9 +844,9 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                                 onClick={() => resumeTask(task.id)}
                                 aria-label={`Tiếp tục công việc ${task.title}`}
                                 title={rowYearLocked ? 'Năm quản lý đã khóa' : 'Tiếp tục thực hiện'}
-                                className="p-1.5 border border-[#D6D3CD] rounded text-[#1D4ED8] hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                                className="p-1 border border-[#D6D3CD] rounded text-[#1D4ED8] hover:bg-blue-50 disabled:opacity-40 disabled:cursor-not-allowed"
                               >
-                                <PlayCircle className="w-3.5 h-3.5" />
+                                <PlayCircle className="w-3 h-3" />
                               </button>
                             ) : (
                               task.status !== 'Hoàn thành' && (
@@ -846,21 +856,29 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                                   onClick={() => setPauseTarget(task)}
                                   aria-label={`Tạm hoãn công việc ${task.title}`}
                                   title={rowYearLocked ? 'Năm quản lý đã khóa' : 'Tạm hoãn'}
-                                  className="p-1.5 border border-[#D6D3CD] rounded text-[#5C4033] hover:bg-[#F1F0EC] disabled:opacity-40 disabled:cursor-not-allowed"
+                                  className="p-1 border border-[#D6D3CD] rounded text-[#5C4033] hover:bg-[#F1F0EC] disabled:opacity-40 disabled:cursor-not-allowed"
                                 >
-                                  <PauseCircle className="w-3.5 h-3.5" />
+                                  <PauseCircle className="w-3 h-3" />
                                 </button>
                               )
                             )}
                             <button
                               type="button"
-                              disabled={rowYearLocked}
-                              onClick={() => duplicateTask(task.id)}
+                              disabled={rowYearLocked || duplicatingTaskId === task.id}
+                              onClick={async () => {
+                                if (duplicatingTaskId) return;
+                                setDuplicatingTaskId(task.id);
+                                try {
+                                  await duplicateTask(task.id);
+                                } finally {
+                                  setDuplicatingTaskId(null);
+                                }
+                              }}
                               aria-label={`Nhân bản công việc ${task.title}`}
                               title={rowYearLocked ? 'Năm quản lý đã khóa' : 'Nhân bản'}
-                              className="p-1.5 border border-[#D6D3CD] rounded text-[#57534E] hover:bg-[#F1F0EC] disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="p-1 border border-[#D6D3CD] rounded text-[#57534E] hover:bg-[#F1F0EC] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              <Copy className="w-3.5 h-3.5" />
+                              <Copy className="w-3 h-3" />
                             </button>
                             <button
                               type="button"
@@ -868,9 +886,9 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                               onClick={() => setDeleteTarget(task)}
                               aria-label={`Xóa công việc ${task.title}`}
                               title={rowYearLocked ? 'Năm quản lý đã khóa' : 'Xóa'}
-                              className="p-1.5 border border-[#D6D3CD] rounded text-[#DC2626] hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="p-1 border border-[#D6D3CD] rounded text-[#DC2626] hover:bg-red-50 disabled:opacity-40 disabled:cursor-not-allowed"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3 h-3" />
                             </button>
                           </div>
                         </td>

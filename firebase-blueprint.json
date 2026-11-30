@@ -168,6 +168,21 @@
         "serverUpdatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "ownerId", "name", "domainId", "description", "defaultNotes", "defaultPriority", "isFrequent", "stages", "usageCount", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
+    "TaskYearCounter": {
+      "title": "TaskYearCounter",
+      "description": "Bộ đếm số thứ tự tăng dần đơn điệu theo từng năm quản lý để cấp mã công việc CV-Năm-Thứ tự duy nhất.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "year": { "type": "number" },
+        "lastSequence": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "year", "lastSequence", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
     }
   },
   "firestore": {
@@ -186,6 +201,10 @@
     "/users/{userId}/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/WorkTask" },
       "description": "Danh sách công việc cá nhân của người dùng."
+    },
+    "/users/{userId}/taskCounters/{counterId}": {
+      "schema": { "$ref": "#/entities/TaskYearCounter" },
+      "description": "Bộ đếm cấp mã công việc CV-Năm-Thứ tự không tái sử dụng khi xóa."
     },
     "/users/{userId}/templates/{templateId}": {
       "schema": { "$ref": "#/entities/WorkTemplate" },

@@ -101,6 +101,7 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ onEditTask }) 
   const [showTransferBox, setShowTransferBox] = useState(false);
   const [transferYearTarget, setTransferYearTarget] = useState<number>(0);
   const [showTransferYearBox, setShowTransferYearBox] = useState(false);
+  const [isDuplicating, setIsDuplicating] = useState(false);
 
   // Add Stage form
   const [addingStage, setAddingStage] = useState(false);
@@ -514,15 +515,21 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ onEditTask }) 
                   </button>
                   <button
                     type="button"
-                    disabled={yearLocked}
-                    onClick={() => {
-                      const cloned = duplicateTask(task.id);
-                      if (cloned) openTaskDetail(cloned.id);
+                    disabled={yearLocked || isDuplicating}
+                    onClick={async () => {
+                      if (isDuplicating) return;
+                      setIsDuplicating(true);
+                      try {
+                        const cloned = await duplicateTask(task.id);
+                        if (cloned) openTaskDetail(cloned.id);
+                      } finally {
+                        setIsDuplicating(false);
+                      }
                     }}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#D6D3CD] rounded-md text-[#3E2723] hover:bg-[#F6F5F2] disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <Copy className="w-3 h-3" />
-                    <span>Nhân bản</span>
+                    <span>{isDuplicating ? 'Đang nhân bản...' : 'Nhân bản'}</span>
                   </button>
                   <button
                     type="button"

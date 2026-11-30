@@ -363,10 +363,18 @@ export interface WordReportSections {
   generalEvaluation: string;
 }
 
+export interface TaskYearCounter {
+  id: string;
+  year: number;
+  lastSequence: number;
+  updatedAt: string;
+}
+
 export interface AppWorkspaceState {
   domains: WorkDomain[];
   managedYears: ManagedYear[];
   tasks: WorkTask[];
+  taskCounters?: Record<string, number>;
   templates: WorkTemplate[];
   examReminders: ExamReminder[];
   activityLogs: ActivityLog[];
