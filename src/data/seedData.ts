@@ -1,6 +1,7 @@
 import {
   AppWorkspaceState,
   ExamReminder,
+  InspectionReminder,
   ManagedYear,
   WorkDomain,
   WorkTask,
@@ -1134,6 +1135,46 @@ export function createInitialSeedState(): AppWorkspaceState {
     },
   ];
 
+  const inspectionReminders: InspectionReminder[] = [
+    {
+      id: 'rem-inspect-001',
+      title: 'Kiểm tra công tác coi thi học kỳ 1',
+      content: 'Kiểm tra việc chấp hành quy chế coi thi, niêm phong đề thi và kỷ luật phòng thi.',
+      inspectionDate: '2026-12-04',
+      startTime: '08:00',
+      endTime: '10:30',
+      location: 'Khu giảng đường A & Nhà C',
+      inspectedUnit: 'Các hội đồng coi thi học kỳ 1',
+      participants: 'Bùi Minh Đức, Tổ Thanh tra giáo dục',
+      notes: 'Chuẩn bị biên bản kiểm tra thực địa và danh sách phòng thi.',
+      linkedTaskId: 'task-inspect-2026-006',
+      seen: false,
+      cancelled: false,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-22T08:00:00.000Z',
+      updatedAt: '2026-11-22T08:00:00.000Z',
+    },
+    {
+      id: 'rem-inspect-002',
+      title: 'Thanh tra đột xuất hồ sơ quản lý giảng dạy',
+      content: 'Rà soát sổ lên lớp, đề cương chi tiết học phần và hồ sơ đánh giá điểm quá trình.',
+      inspectionDate: '2026-12-10',
+      startTime: '14:00',
+      endTime: '16:30',
+      location: 'Văn phòng Bộ môn Dược liệu',
+      inspectedUnit: 'Bộ môn Dược liệu',
+      participants: 'Bùi Minh Đức, Đại diện Phòng ĐBCL&KT',
+      notes: 'Thông báo trước cho Trưởng bộ môn phối hợp cung cấp hồ sơ.',
+      seen: false,
+      cancelled: false,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-23T09:00:00.000Z',
+      updatedAt: '2026-11-23T09:00:00.000Z',
+    },
+  ];
+
   const activityLogs: ActivityLog[] = [
     {
       id: 'log-001',
@@ -1196,6 +1237,7 @@ export function createInitialSeedState(): AppWorkspaceState {
     taskCounters: reconcileTaskCounters({}, tasks, INITIAL_MANAGED_YEARS),
     templates: INITIAL_WORK_TEMPLATES,
     examReminders,
+    inspectionReminders,
     activityLogs,
     settings: DEFAULT_SETTINGS,
     readNotificationIds: [],

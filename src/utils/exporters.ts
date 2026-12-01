@@ -17,6 +17,7 @@ import html2canvas from 'html2canvas-pro';
 import {
   AppWorkspaceState,
   ExamReminder,
+  InspectionReminder,
   PriorityLevel,
   TaskStatus,
   WordReportSections,
@@ -30,6 +31,11 @@ import {
   formatDisplayDate,
   getTaskManagementYear,
   getTaskSnapshotForYear,
+  getVietnamCurrentYear,
+  getVietnamTodayIso,
+  isValidCalendarDateParts,
+  isValidIsoCalendarDate,
+  parseVietnameseDateInput,
 } from './workRules';
 import { allocateNextTaskCode, reconcileTaskCounters } from './taskCode';
 
@@ -172,8 +178,8 @@ export function downloadExcelTemplate(domains: WorkDomain[]) {
       'Mảng công việc': domains[0]?.name || 'Đảm bảo chất lượng',
       'Năm quản lý': 2026,
       'Nội dung công việc': 'Cập nhật chuẩn đầu ra CLO theo chương trình đào tạo mới',
-      'Ngày bắt đầu (YYYY-MM-DD)': '2026-11-28',
-      'Hạn hoàn thành (YYYY-MM-DD)': '2026-12-20',
+      'Ngày bắt đầu (dd/mm/yyyy)': '28/11/2026',
+      'Hạn hoàn thành (dd/mm/yyyy)': '20/12/2026',
       'Mức độ ưu tiên (Cao/Trung bình/Thấp)': 'Cao',
       'Trạng thái': 'Chưa thực hiện',
       'Ghi chú': 'Phối hợp Bộ môn Dược lâm sàng',
@@ -230,20 +236,61 @@ export async function importTasksFromExcel(
     'Tạm hoãn',
   ];
 
-  const normalizeDate = (val: unknown, fallback: string): string => {
-    if (typeof val === 'number') {
-      const parsed = XLSX.SSF.parse_date_code(val);
-      if (parsed && parsed.y && parsed.m && parsed.d) {
-        return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`;
+  const parseExcelTaskDate = (
+    val: unknown
+  ): { empty: boolean; valid: boolean; iso: string; error?: string } => {
+    if (val === null || val === undefined || String(val).trim() === '') {
+      return { empty: true, valid: true, iso: '' };
+    }
+    if (val instanceof Date && !Number.isNaN(val.getTime())) {
+      const y = val.getFullYear();
+      const m = val.getMonth() + 1;
+      const d = val.getDate();
+      if (!isValidCalendarDateParts(y, m, d)) {
+        return { empty: false, valid: false, iso: '', error: 'Giá trị ngày trong Excel không hợp lệ.' };
       }
+      return {
+        empty: false,
+        valid: true,
+        iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      };
     }
-    const str = String(val ?? '').trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-    const ddmmyyyy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(str);
-    if (ddmmyyyy) {
-      return `${ddmmyyyy[3]}-${ddmmyyyy[2].padStart(2, '0')}-${ddmmyyyy[1].padStart(2, '0')}`;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      const serialInt = Math.floor(val);
+      if (serialInt <= 1 || serialInt >= 2958466 || serialInt === 60) {
+        return { empty: false, valid: false, iso: '', error: `Giá trị ngày Excel (${val}) không hợp lệ.` };
+      }
+      const baseMs = serialInt < 60 ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
+      const dt = new Date(baseMs + serialInt * 86_400_000);
+      const y = dt.getUTCFullYear();
+      const m = dt.getUTCMonth() + 1;
+      const d = dt.getUTCDate();
+      if (!isValidCalendarDateParts(y, m, d)) {
+        return { empty: false, valid: false, iso: '', error: `Giá trị ngày Excel (${val}) không hợp lệ.` };
+      }
+      return {
+        empty: false,
+        valid: true,
+        iso: `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      };
     }
-    return fallback;
+    const str = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      if (isValidIsoCalendarDate(str)) {
+        return { empty: false, valid: true, iso: str };
+      }
+      return { empty: false, valid: false, iso: '', error: `Ngày "${str}" không tồn tại trong lịch.` };
+    }
+    const parsedVn = parseVietnameseDateInput(str);
+    if (parsedVn.ok && parsedVn.iso) {
+      return { empty: false, valid: true, iso: parsedVn.iso };
+    }
+    return {
+      empty: false,
+      valid: false,
+      iso: '',
+      error: parsedVn.error || `Ngày "${str}" không đúng định dạng dd/mm/yyyy.`,
+    };
   };
 
   rows.forEach((row, index) => {
@@ -262,14 +309,39 @@ export async function importTasksFromExcel(
           d.name.toLowerCase().includes(domainRaw)
       ) || domains[3] || domains[0];
 
-    const startDate = normalizeDate(
-      row['Ngày bắt đầu (YYYY-MM-DD)'] ?? row['Ngày bắt đầu'] ?? row['startDate'],
-      new Date().toISOString().slice(0, 10)
-    );
-    const dueDate = normalizeDate(
-      row['Hạn hoàn thành (YYYY-MM-DD)'] ?? row['Hạn hoàn thành'] ?? row['dueDate'],
-      startDate
-    );
+    const rawStartVal =
+      row['Ngày bắt đầu (dd/mm/yyyy)'] ??
+      row['Ngày bắt đầu (DD/MM/YYYY)'] ??
+      row['Ngày bắt đầu (YYYY-MM-DD)'] ??
+      row['Ngày bắt đầu'] ??
+      row['startDate'];
+    const parsedStart = parseExcelTaskDate(rawStartVal);
+    if (!parsedStart.valid) {
+      errors.push(`Dòng ${index + 2}: Ngày bắt đầu không hợp lệ — ${parsedStart.error}`);
+      return;
+    }
+    const startDate = parsedStart.empty ? getVietnamTodayIso() : parsedStart.iso;
+
+    const rawDueVal =
+      row['Hạn hoàn thành (dd/mm/yyyy)'] ??
+      row['Hạn hoàn thành (DD/MM/YYYY)'] ??
+      row['Hạn hoàn thành (YYYY-MM-DD)'] ??
+      row['Hạn hoàn thành'] ??
+      row['dueDate'];
+    const parsedDue = parseExcelTaskDate(rawDueVal);
+    if (!parsedDue.valid) {
+      errors.push(`Dòng ${index + 2}: Hạn hoàn thành không hợp lệ — ${parsedDue.error}`);
+      return;
+    }
+    const dueDate = parsedDue.empty ? startDate : parsedDue.iso;
+
+    if (dueDate < startDate) {
+      errors.push(
+        `Dòng ${index + 2}: Hạn hoàn thành (${formatDisplayDate(dueDate)}) phải lớn hơn hoặc bằng ngày bắt đầu (${formatDisplayDate(startDate)}).`
+      );
+      return;
+    }
+
     const prioRaw = String(
       row['Mức độ ưu tiên (Cao/Trung bình/Thấp)'] ?? row['Mức độ ưu tiên'] ?? row['Ưu tiên'] ?? ''
     ).trim();
@@ -283,7 +355,7 @@ export async function importTasksFromExcel(
       : 'Chưa thực hiện';
 
     const rawMgmtYear = Number(row['Năm quản lý'] ?? row['managementYear']);
-    const startYear = Number(startDate.slice(0, 4)) || new Date().getFullYear();
+    const startYear = Number(startDate.slice(0, 4)) || getVietnamCurrentYear();
     const managementYear =
       Number.isFinite(rawMgmtYear) && rawMgmtYear >= 1900 && rawMgmtYear <= 2199
         ? rawMgmtYear
@@ -313,7 +385,7 @@ export async function importTasksFromExcel(
       workNotes: [],
       pauseHistory: [],
       attachments: [],
-      createdAt: `${startDate}T08:00:00.000Z`,
+      createdAt: new Date(`${startDate}T08:00:00+07:00`).toISOString(),
       updatedAt: nowIso,
     };
 
@@ -631,14 +703,14 @@ export function exportExamReminderIcs(reminder: ExamReminder) {
   if (reminder.endTime && /^\d{2}:\d{2}$/.test(reminder.endTime)) {
     endDt = `${cleanDate}T${reminder.endTime.replace(':', '')}00`;
   } else {
-    const startDateObj = new Date(`${reminder.examDate}T${reminder.startTime}:00`);
-    const endDateObj = new Date(startDateObj.getTime() + 90 * 60 * 1000);
-    endDt = `${endDateObj.getFullYear()}${String(endDateObj.getMonth() + 1).padStart(
+    const startDateObj = new Date(`${reminder.examDate}T${reminder.startTime}:00+07:00`);
+    const endDateObj = new Date(startDateObj.getTime() + 90 * 60 * 1000 + 7 * 60 * 60 * 1000);
+    endDt = `${endDateObj.getUTCFullYear()}${String(endDateObj.getUTCMonth() + 1).padStart(
       2,
       '0'
-    )}${String(endDateObj.getDate()).padStart(2, '0')}T${String(
-      endDateObj.getHours()
-    ).padStart(2, '0')}${String(endDateObj.getMinutes()).padStart(2, '0')}00`;
+    )}${String(endDateObj.getUTCDate()).padStart(2, '0')}T${String(
+      endDateObj.getUTCHours()
+    ).padStart(2, '0')}${String(endDateObj.getUTCMinutes()).padStart(2, '0')}00`;
   }
 
   const escapeIcs = (s: string) =>
@@ -674,15 +746,72 @@ export function exportExamReminderIcs(reminder: ExamReminder) {
   triggerDownload(blob, `Lich_thi_${reminder.examDate}_${reminder.id}.ics`);
 }
 
+/**
+ * Generates an .ics calendar event with a 24h VALARM reminder for an inspection schedule.
+ */
+export function exportInspectionReminderIcs(reminder: InspectionReminder) {
+  const cleanDate = reminder.inspectionDate.replace(/-/g, '');
+  const cleanTime = `${reminder.startTime.replace(':', '')}00`;
+  const startDt = `${cleanDate}T${cleanTime}`;
+
+  let endDt = '';
+  if (reminder.endTime && /^\d{2}:\d{2}$/.test(reminder.endTime)) {
+    endDt = `${cleanDate}T${reminder.endTime.replace(':', '')}00`;
+  } else {
+    const startDateObj = new Date(`${reminder.inspectionDate}T${reminder.startTime}:00+07:00`);
+    const endDateObj = new Date(startDateObj.getTime() + 90 * 60 * 1000 + 7 * 60 * 60 * 1000);
+    endDt = `${endDateObj.getUTCFullYear()}${String(endDateObj.getUTCMonth() + 1).padStart(
+      2,
+      '0'
+    )}${String(endDateObj.getUTCDate()).padStart(2, '0')}T${String(
+      endDateObj.getUTCHours()
+    ).padStart(2, '0')}${String(endDateObj.getUTCMinutes()).padStart(2, '0')}00`;
+  }
+
+  const escapeIcs = (s: string) =>
+    s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+
+  const descParts = [
+    reminder.content ? `Nội dung thanh tra: ${reminder.content}` : '',
+    reminder.inspectedUnit ? `Đơn vị/Đối tượng: ${reminder.inspectedUnit}` : '',
+    reminder.participants ? `Thành phần tham gia: ${reminder.participants}` : '',
+    reminder.notes || 'Lịch thanh tra - Phòng ĐBCL&KT',
+  ].filter(Boolean);
+
+  const icsContent = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Personal Work Management//HUP//VI',
+    'BEGIN:VEVENT',
+    `UID:${reminder.id}@hup-pwm`,
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').split('.')[0]}Z`,
+    `DTSTART:${startDt}`,
+    `DTEND:${endDt}`,
+    `SUMMARY:${escapeIcs(`Thanh tra: ${reminder.title}`)}`,
+    `LOCATION:${escapeIcs(reminder.location || 'Trường Đại học Dược Hà Nội')}`,
+    `DESCRIPTION:${escapeIcs(descParts.join('\n'))}`,
+    'BEGIN:VALARM',
+    'TRIGGER:-P1D',
+    'ACTION:DISPLAY',
+    `DESCRIPTION:Nhắc trước 24 giờ lịch thanh tra: ${escapeIcs(reminder.title)}`,
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const blob = new Blob([icsContent], { type: 'text/calendar;charset=utf-8' });
+  triggerDownload(blob, `Lich_thanh_tra_${reminder.inspectionDate}_${reminder.id}.ics`);
+}
+
 export function exportBackupJson(state: AppWorkspaceState) {
   const payload = {
     exportedAt: new Date().toISOString(),
-    app: 'PERSONAL WORK MANAGEMENT – QUẢN LÝ CÔNG VIỆC CÁ NHÂN - BÙI MINH ĐỨC',
+    app: 'QUẢN LÝ CÔNG VIỆC',
     version: 1,
     data: state,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  triggerDownload(blob, `Sao_luu_PWM_BuiMinhDuc_${new Date().toISOString().slice(0, 10)}.json`);
+  triggerDownload(blob, `Sao_luu_PWM_BuiMinhDuc_${getVietnamTodayIso()}.json`);
 }
 
 export function parseBackupJson(rawText: string): { ok: boolean; state?: AppWorkspaceState; error?: string } {
@@ -734,6 +863,9 @@ export function parseBackupJson(rawText: string): { ok: boolean; state?: AppWork
         tasks: normalizedTasks,
         taskCounters: reconcileTaskCounters(candidate.taskCounters, normalizedTasks, derivedYears),
         managedYears: derivedYears,
+        inspectionReminders: Array.isArray(candidate.inspectionReminders)
+          ? candidate.inspectionReminders
+          : [],
       } as AppWorkspaceState,
     };
   } catch {

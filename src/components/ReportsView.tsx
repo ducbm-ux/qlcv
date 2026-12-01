@@ -13,9 +13,9 @@ import {
   computeAnnualReportSummary,
   filterTasksForAnnualReport,
   formatDisplayDate,
-  formatIsoDateLocal,
   getPeriodDateRange,
   getTaskSnapshotForYear,
+  getVietnamTodayIso,
   isYearLocked,
   ReportPeriodType,
   sortManagedYearsNewestFirst,
@@ -26,10 +26,11 @@ import {
   exportWordReport,
 } from '../utils/exporters';
 import { ProgressBar } from './StatusBadge';
+import { VietnameseDateInput } from './VietnameseDateInput';
 
 export const ReportsView: React.FC = () => {
   const { state, selectedYear, setSelectedYear, openTaskDetail, pushToast } = useWork();
-  const todayStr = formatIsoDateLocal(new Date());
+  const todayStr = getVietnamTodayIso();
   const pdfCaptureRef = useRef<HTMLDivElement>(null);
 
   const [filters, setFilters] = useState<AnnualReportFilters>({
@@ -421,27 +422,27 @@ export const ReportsView: React.FC = () => {
 
           <div>
             <label htmlFor="rep-from" className="block text-[11px] font-medium text-[#5C4033] mb-1">
-              Từ ngày
+              Từ ngày (dd/mm/yyyy)
             </label>
-            <input
+            <VietnameseDateInput
               id="rep-from"
-              type="date"
+              compact
               value={filters.fromDate}
-              onChange={(e) => setFilters((p) => ({ ...p, fromDate: e.target.value }))}
-              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#DCD8CF] rounded-lg"
+              onChange={(iso) => setFilters((p) => ({ ...p, fromDate: iso }))}
+              ariaLabel="Từ ngày"
             />
           </div>
 
           <div>
             <label htmlFor="rep-to" className="block text-[11px] font-medium text-[#5C4033] mb-1">
-              Đến ngày
+              Đến ngày (dd/mm/yyyy)
             </label>
-            <input
+            <VietnameseDateInput
               id="rep-to"
-              type="date"
+              compact
               value={filters.toDate}
-              onChange={(e) => setFilters((p) => ({ ...p, toDate: e.target.value }))}
-              className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#DCD8CF] rounded-lg"
+              onChange={(iso) => setFilters((p) => ({ ...p, toDate: iso }))}
+              ariaLabel="Đến ngày"
             />
           </div>
         </div>

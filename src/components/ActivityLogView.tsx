@@ -1,7 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { History, Search, ExternalLink } from 'lucide-react';
 import { useWork } from '../context/WorkContext';
-import { formatDisplayDateTime, formatIsoDateLocal, getTaskManagementYear } from '../utils/workRules';
+import {
+  formatDisplayDateTime,
+  getTaskManagementYear,
+  getVietnamIsoDateFromTimestamp,
+  getVietnamTodayIso,
+} from '../utils/workRules';
 import { SystemYearFilter } from './SystemYearFilter';
 
 export const ActivityLogView: React.FC = () => {
@@ -9,8 +14,10 @@ export const ActivityLogView: React.FC = () => {
   const [periodFilter, setPeriodFilter] = useState<'all' | 'day' | 'week' | 'month' | 'year'>('all');
   const [domainFilter, setDomainFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
-  const todayStr = formatIsoDateLocal(new Date());
+  const todayStr = getVietnamTodayIso();
 
   const taskYearMap = useMemo(
     () => new Map(state.tasks.map((t) => [t.id, getTaskManagementYear(t)])),
@@ -27,13 +34,13 @@ export const ActivityLogView: React.FC = () => {
         if (linkedYear !== undefined) {
           if (linkedYear !== selectedYear) return false;
         } else {
-          const tsYear = Number(log.timestamp.slice(0, 4));
+          const tsYear = Number(getVietnamIsoDateFromTimestamp(log.timestamp).slice(0, 4));
           if (tsYear !== selectedYear) return false;
         }
       }
       if (domainFilter !== 'ALL' && log.domainId !== domainFilter) return false;
 
-      const logDate = log.timestamp.slice(0, 10);
+      const logDate = getVietnamIsoDateFromTimestamp(log.timestamp);
       if (periodFilter === 'day' && logDate !== todayStr) return false;
       if (periodFilter === 'week') {
         const d = new Date(log.timestamp);
@@ -50,6 +57,17 @@ export const ActivityLogView: React.FC = () => {
       return true;
     });
   }, [state.activityLogs, selectedYear, taskYearMap, domainFilter, periodFilter, search, todayStr]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const paginatedLogs = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return filteredLogs.slice(start, start + pageSize);
+  }, [filteredLogs, safePage, pageSize]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [selectedYear, periodFilter, domainFilter, search, pageSize]);
 
   const domainMap = useMemo(
     () => new Map(state.domains.map((d) => [d.id, d.name])),
@@ -125,7 +143,7 @@ export const ActivityLogView: React.FC = () => {
             Không có bản ghi nhật ký nào phù hợp với bộ lọc.
           </div>
         ) : (
-          filteredLogs.map((log) => (
+          paginatedLogs.map((log) => (
             <div key={log.id} className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
               <div className="space-y-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -159,6 +177,53 @@ export const ActivityLogView: React.FC = () => {
               )}
             </div>
           ))
+        )}
+
+        {filteredLogs.length > 0 && (
+          <div
+            data-testid="logs-pagination-controls"
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#FAF9F6] text-xs text-[#57534E]"
+          >
+            <div className="flex items-center gap-2">
+              <span className="font-mono tabular-nums">
+                Hiển thị {(safePage - 1) * pageSize + 1}–
+                {Math.min(safePage * pageSize, filteredLogs.length)} / {filteredLogs.length} bản ghi
+              </span>
+              <select
+                aria-label="Số bản ghi nhật ký mỗi trang"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="px-2 py-1 text-xs bg-white border border-[#D6D3CD] rounded"
+              >
+                <option value={20}>20 / trang</option>
+                <option value={50}>50 / trang</option>
+                <option value={100}>100 / trang</option>
+              </select>
+            </div>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 border border-[#D6D3CD] rounded bg-white hover:bg-[#F1F0EC] disabled:opacity-40"
+                >
+                  Trước
+                </button>
+                <span className="font-mono tabular-nums px-2">
+                  Trang {safePage}/{totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1 border border-[#D6D3CD] rounded bg-white hover:bg-[#F1F0EC] disabled:opacity-40"
+                >
+                  Sau
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </section>
     </div>

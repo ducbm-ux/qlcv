@@ -3,6 +3,7 @@ import {
   AnnualReportFilters,
   DeadlineStatus,
   ExamReminder,
+  InspectionReminder,
   ManagedYear,
   PriorityLevel,
   SystemNotification,
@@ -63,28 +64,100 @@ export function addDaysToIsoDate(dateStr: string, offsetDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getVietnamCurrentYear(now: Date = new Date()): number {
+  return Number(getVietnamTodayIso(now).slice(0, 4));
+}
+
+export function isValidCalendarDateParts(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || year > 2199 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+export function isValidIsoCalendarDate(isoStr?: string): boolean {
+  if (!isoStr || typeof isoStr !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoStr.trim());
+  if (!m) return false;
+  return isValidCalendarDateParts(Number(m[1]), Number(m[2]), Number(m[3]));
+}
+
+/**
+ * Strictly parses a Vietnamese dd/mm/yyyy (or dd-mm-yyyy) user input string into YYYY-MM-DD.
+ * Never swaps day and month, and rejects non-existent calendar dates (e.g. 31/02/2026, 29/02/2025).
+ */
+export function parseVietnameseDateInput(raw: string): {
+  ok: boolean;
+  iso?: string;
+  error?: string;
+} {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Vui lòng nhập ngày theo định dạng dd/mm/yyyy.' };
+  }
+  const match = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      error: `Định dạng ngày "${trimmed}" không hợp lệ. Vui lòng nhập theo chuẩn dd/mm/yyyy (ví dụ: 05/12/2026).`,
+    };
+  }
+  const day = Number(match[1]);
+  const month = Number(match[2]);
+  const year = Number(match[3]);
+  if (month < 1 || month > 12) {
+    return {
+      ok: false,
+      error: `Tháng ${month} không hợp lệ trong "${trimmed}". Định dạng bắt buộc là dd/mm/yyyy (Ngày/Tháng/Năm).`,
+    };
+  }
+  if (!isValidCalendarDateParts(year, month, day)) {
+    return {
+      ok: false,
+      error: `Ngày ${trimmed} không tồn tại trong lịch.`,
+    };
+  }
+  return {
+    ok: true,
+    iso: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+  };
+}
+
 export function formatDisplayDate(dateStr?: string): string {
   if (!dateStr) return '—';
-  const parts = dateStr.slice(0, 10).split('-');
-  if (parts.length !== 3) return dateStr;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  const trimmed = dateStr.trim();
+  const isoDay = trimmed.length > 10 && trimmed.includes('T')
+    ? getVietnamIsoDateFromTimestamp(trimmed)
+    : trimmed.slice(0, 10);
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay);
+  if (!parts) return trimmed;
+  return `${parts[3]}/${parts[2]}/${parts[1]}`;
 }
 
 export function formatDisplayDateTime(isoStr?: string): string {
   if (!isoStr) return '—';
-  const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return isoStr;
-  const dd = String(d.getDate()).padStart(2, '0');
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const yyyy = d.getFullYear();
-  const hh = String(d.getHours()).padStart(2, '0');
-  const min = String(d.getMinutes()).padStart(2, '0');
+  const trimmed = isoStr.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return formatDisplayDate(trimmed);
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return trimmed;
+  const vn = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = vn.getUTCFullYear();
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const min = String(vn.getUTCMinutes()).padStart(2, '0');
   return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
 }
 
 export function diffDaysBetweenDates(fromDateStr: string, toDateStr: string): number {
-  const from = new Date(`${fromDateStr.slice(0, 10)}T00:00:00`);
-  const to = new Date(`${toDateStr.slice(0, 10)}T00:00:00`);
+  const from = new Date(`${fromDateStr.slice(0, 10)}T00:00:00Z`);
+  const to = new Date(`${toDateStr.slice(0, 10)}T00:00:00Z`);
   return Math.round((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
 }
 
@@ -209,10 +282,10 @@ export function getTaskManagementYear(
   if (Number.isFinite(task.managementYear) && task.managementYear > 0) {
     return task.managementYear;
   }
-  const fromCreated = Number((task.createdAt || '').slice(0, 4));
+  const fromCreated = Number(getVietnamIsoDateFromTimestamp(task.createdAt || '').slice(0, 4));
   if (Number.isFinite(fromCreated) && fromCreated > 0) return fromCreated;
   const fromStart = Number((task.startDate || '').slice(0, 4));
-  return Number.isFinite(fromStart) && fromStart > 0 ? fromStart : new Date().getFullYear();
+  return Number.isFinite(fromStart) && fromStart > 0 ? fromStart : getVietnamCurrentYear();
 }
 
 export function sortManagedYearsNewestFirst(years: ManagedYear[]): ManagedYear[] {
@@ -229,7 +302,7 @@ export function extractNumericYearFromInput(name: string, startDate: string): nu
   if (Number.isFinite(fromStart) && fromStart >= 1900 && fromStart <= 2199) {
     return fromStart;
   }
-  return new Date().getFullYear();
+  return getVietnamCurrentYear();
 }
 
 export function validateYearInput(
@@ -248,6 +321,9 @@ export function validateYearInput(
   }
   if (!input.startDate || !input.endDate) {
     return { ok: false, error: 'Vui lòng chọn đầy đủ ngày bắt đầu và ngày kết thúc.' };
+  }
+  if (!isValidIsoCalendarDate(input.startDate) || !isValidIsoCalendarDate(input.endDate)) {
+    return { ok: false, error: 'Ngày bắt đầu hoặc ngày kết thúc không hợp lệ (chuẩn dd/mm/yyyy).' };
   }
   if (input.endDate < input.startDate) {
     return { ok: false, error: 'Ngày kết thúc phải lớn hơn hoặc bằng ngày bắt đầu.' };
@@ -356,7 +432,7 @@ export function getEffectiveCreationYear(
   const firstUnlocked = sortManagedYearsNewestFirst(managedYears).find(
     (y) => y.status !== 'Đã khóa'
   );
-  return firstUnlocked ? firstUnlocked.year : defaultYear ?? new Date().getFullYear();
+  return firstUnlocked ? firstUnlocked.year : defaultYear ?? getVietnamCurrentYear();
 }
 
 export function filterTasksByManagementYear(
@@ -388,6 +464,22 @@ export function generateUniqueTaskCode(
   return getNextTaskCodePreview(year, counters, tasks).code;
 }
 
+function formatRemainingDuration(msDiff: number): string {
+  const totalMins = Math.max(1, Math.round(msDiff / (1000 * 60)));
+  if (totalMins < 60) {
+    return `Còn ${totalMins} phút`;
+  }
+  if (totalMins < 24 * 60) {
+    const hrs = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return mins > 0 ? `Còn ${hrs} giờ ${mins} phút` : `Còn ${hrs} giờ`;
+  }
+  const totalHours = Math.round(msDiff / (1000 * 60 * 60));
+  const days = Math.floor(totalHours / 24);
+  const hrs = totalHours % 24;
+  return hrs > 0 ? `Còn ${days} ngày ${hrs} giờ` : `Còn ${days} ngày`;
+}
+
 export interface ExamReminderComputed {
   reminder: ExamReminder;
   examDateTime: Date;
@@ -407,7 +499,7 @@ export function evaluateExamReminder(
   reminder: ExamReminder,
   now: Date
 ): ExamReminderComputed {
-  const examDateTime = new Date(`${reminder.examDate}T${reminder.startTime}:00`);
+  const examDateTime = new Date(`${reminder.examDate}T${reminder.startTime}:00+07:00`);
   const reminderTriggerTime = new Date(examDateTime.getTime() - 24 * 60 * 60 * 1000);
   const scheduleKey = `${reminder.examDate}_${reminder.startTime}`;
   const msDiff = examDateTime.getTime() - now.getTime();
@@ -430,17 +522,8 @@ export function evaluateExamReminder(
     remainingLabel = 'Đã hoàn thành';
   } else if (isPast) {
     remainingLabel = 'Đã diễn ra';
-  } else if (hoursRemaining < 1) {
-    const mins = Math.max(1, Math.round(msDiff / (1000 * 60)));
-    remainingLabel = `Còn ${mins} phút`;
-  } else if (hoursRemaining < 24) {
-    const hrs = Math.floor(hoursRemaining);
-    const mins = Math.round((hoursRemaining - hrs) * 60);
-    remainingLabel = mins > 0 ? `Còn ${hrs} giờ ${mins} phút` : `Còn ${hrs} giờ`;
   } else {
-    const days = Math.floor(hoursRemaining / 24);
-    const hrs = Math.round(hoursRemaining % 24);
-    remainingLabel = hrs > 0 ? `Còn ${days} ngày ${hrs} giờ` : `Còn ${days} ngày`;
+    remainingLabel = formatRemainingDuration(msDiff);
   }
 
   return {
@@ -476,8 +559,8 @@ export function getActiveHeaderExamReminders(
 export function formatHeaderExamReminderText(reminder: ExamReminder): string {
   const dateDisplay = formatDisplayDate(reminder.examDate);
   const loc = reminder.location?.trim() || 'Chưa cập nhật địa điểm';
-  const titleSuffix = reminder.title?.trim() ? ` — ${reminder.title.trim()}` : '';
-  return `Nhắc lịch: Bạn có lịch tổ chức thi/coi thi vào ngày ${dateDisplay} lúc ${reminder.startTime} tại ${loc}${titleSuffix}`;
+  const titlePart = reminder.title?.trim() ? ` ${reminder.title.trim()}` : '';
+  return `Nhắc lịch: Bạn có lịch tổ chức thi, coi thi${titlePart} vào ngày ${dateDisplay} lúc ${reminder.startTime} tại ${loc}.`;
 }
 
 export function getExamScheduleBucket(
@@ -521,17 +604,220 @@ export function filterExamReminders(
   });
 }
 
+export interface InspectionReminderComputed {
+  reminder: InspectionReminder;
+  inspectionDateTime: Date;
+  reminderTriggerTime: Date;
+  scheduleKey: string;
+  hoursRemaining: number;
+  isWithin24hWindow: boolean;
+  isPast: boolean;
+  shouldTrigger24hNotification: boolean;
+  remainingLabel: string;
+}
+
 /**
- * Generates real-time notifications across tasks, stages, stale tasks, high priority, and 24h exam alerts.
+ * Evaluates an inspection schedule reminder for the 24h notification rule in UTC+7.
+ */
+export function evaluateInspectionReminder(
+  reminder: InspectionReminder,
+  now: Date
+): InspectionReminderComputed {
+  const inspectionDateTime = new Date(`${reminder.inspectionDate}T${reminder.startTime}:00+07:00`);
+  const reminderTriggerTime = new Date(inspectionDateTime.getTime() - 24 * 60 * 60 * 1000);
+  const scheduleKey = `${reminder.inspectionDate}_${reminder.startTime}`;
+  const msDiff = inspectionDateTime.getTime() - now.getTime();
+  const hoursRemaining = msDiff / (1000 * 60 * 60);
+  const isPast = msDiff < 0;
+  const isCancelled = Boolean(reminder.cancelled);
+  const isCompleted = Boolean(reminder.completed);
+  const isWithin24hWindow =
+    !isCancelled &&
+    !isCompleted &&
+    !isPast &&
+    now.getTime() >= reminderTriggerTime.getTime();
+  const shouldTrigger24hNotification =
+    isWithin24hWindow && reminder.notifiedKey !== scheduleKey;
+
+  let remainingLabel = '';
+  if (isCancelled) {
+    remainingLabel = 'Đã hủy lịch';
+  } else if (isCompleted) {
+    remainingLabel = 'Đã hoàn thành';
+  } else if (isPast) {
+    remainingLabel = 'Đã diễn ra';
+  } else {
+    remainingLabel = formatRemainingDuration(msDiff);
+  }
+
+  return {
+    reminder,
+    inspectionDateTime,
+    reminderTriggerTime,
+    scheduleKey,
+    hoursRemaining,
+    isWithin24hWindow,
+    isPast,
+    shouldTrigger24hNotification,
+    remainingLabel,
+  };
+}
+
+/**
+ * Returns active inspection reminders inside the 24h window, sorted chronologically.
+ * Completed and cancelled schedules are strictly excluded.
+ */
+export function getActiveHeaderInspectionReminders(
+  reminders: InspectionReminder[],
+  now: Date
+): InspectionReminderComputed[] {
+  return reminders
+    .map((rem) => evaluateInspectionReminder(rem, now))
+    .filter((ev) => ev.isWithin24hWindow)
+    .sort((a, b) => a.inspectionDateTime.getTime() - b.inspectionDateTime.getTime());
+}
+
+/**
+ * Formats the exact Header text banner string required for upcoming inspection alerts.
+ */
+export function formatHeaderInspectionReminderText(reminder: InspectionReminder): string {
+  const dateDisplay = formatDisplayDate(reminder.inspectionDate);
+  const loc = reminder.location?.trim() || 'Chưa cập nhật địa điểm';
+  const titlePart = reminder.title?.trim() ? ` ${reminder.title.trim()}` : '';
+  return `Nhắc lịch: Bạn có lịch thanh tra${titlePart} vào ngày ${dateDisplay} lúc ${reminder.startTime} tại ${loc}.`;
+}
+
+export function getInspectionScheduleBucket(
+  reminder: InspectionReminder,
+  now: Date
+): 'upcoming' | 'past' {
+  if (reminder.cancelled || reminder.completed) return 'past';
+  const ev = evaluateInspectionReminder(reminder, now);
+  return ev.isPast ? 'past' : 'upcoming';
+}
+
+export function filterInspectionReminders(
+  reminders: InspectionReminder[],
+  options: {
+    search?: string;
+    fromDate?: string;
+    toDate?: string;
+    bucket?: 'ALL' | 'upcoming' | 'past';
+  },
+  now: Date = new Date()
+): InspectionReminder[] {
+  const q = (options.search || '').trim().toLowerCase();
+  const bucket = options.bucket || 'ALL';
+
+  return reminders.filter((rem) => {
+    if (bucket !== 'ALL' && getInspectionScheduleBucket(rem, now) !== bucket) {
+      return false;
+    }
+    if (options.fromDate && rem.inspectionDate < options.fromDate) return false;
+    if (options.toDate && rem.inspectionDate > options.toDate) return false;
+    if (q) {
+      const hay = `${rem.title} ${rem.content || ''} ${rem.location} ${rem.inspectedUnit || ''} ${rem.participants || ''} ${rem.notes}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export type UnifiedHeaderReminderItem =
+  | {
+      kind: 'exam';
+      id: string;
+      title: string;
+      date: string;
+      startTime: string;
+      endTime?: string;
+      location: string;
+      eventDateTime: Date;
+      remainingLabel: string;
+      headerText: string;
+      typeLabel: string;
+      reminder: ExamReminder;
+    }
+  | {
+      kind: 'inspection';
+      id: string;
+      title: string;
+      date: string;
+      startTime: string;
+      endTime?: string;
+      location: string;
+      eventDateTime: Date;
+      remainingLabel: string;
+      headerText: string;
+      typeLabel: string;
+      reminder: InspectionReminder;
+    };
+
+/**
+ * Integrates ALL active 24h exam & inspection reminders simultaneously without overwriting or hiding any concurrent schedule.
+ */
+export function getUnifiedActiveHeaderReminders(
+  examReminders: ExamReminder[],
+  inspectionReminders: InspectionReminder[],
+  now: Date
+): UnifiedHeaderReminderItem[] {
+  const activeExams: UnifiedHeaderReminderItem[] = getActiveHeaderExamReminders(examReminders, now).map(
+    (ev) => ({
+      kind: 'exam',
+      id: ev.reminder.id,
+      title: ev.reminder.title,
+      date: ev.reminder.examDate,
+      startTime: ev.reminder.startTime,
+      endTime: ev.reminder.endTime,
+      location: ev.reminder.location,
+      eventDateTime: ev.examDateTime,
+      remainingLabel: ev.remainingLabel,
+      headerText: formatHeaderExamReminderText(ev.reminder),
+      typeLabel: 'Lịch tổ chức thi, coi thi',
+      reminder: ev.reminder,
+    })
+  );
+
+  const activeInspections: UnifiedHeaderReminderItem[] = getActiveHeaderInspectionReminders(
+    inspectionReminders,
+    now
+  ).map((ev) => ({
+    kind: 'inspection',
+    id: ev.reminder.id,
+    title: ev.reminder.title,
+    date: ev.reminder.inspectionDate,
+    startTime: ev.reminder.startTime,
+    endTime: ev.reminder.endTime,
+    location: ev.reminder.location,
+    eventDateTime: ev.inspectionDateTime,
+    remainingLabel: ev.remainingLabel,
+    headerText: formatHeaderInspectionReminderText(ev.reminder),
+    typeLabel: 'Lịch thanh tra',
+    reminder: ev.reminder,
+  }));
+
+  return [...activeExams, ...activeInspections].sort((a, b) => {
+    const tDiff = a.eventDateTime.getTime() - b.eventDateTime.getTime();
+    if (tDiff !== 0) return tDiff;
+    if (a.kind !== b.kind) return a.kind.localeCompare(b.kind);
+    const titleCmp = a.title.localeCompare(b.title, 'vi');
+    if (titleCmp !== 0) return titleCmp;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/**
+ * Generates real-time notifications across tasks, stages, stale tasks, high priority, 24h exam alerts, and 24h inspection alerts.
  */
 export function generateSystemNotifications(
   tasks: WorkTask[],
   examReminders: ExamReminder[],
   reminderDays: number,
   now: Date,
-  readIds: Set<string>
+  readIds: Set<string>,
+  inspectionReminders: InspectionReminder[] = []
 ): SystemNotification[] {
-  const todayStr = formatIsoDateLocal(now);
+  const todayStr = getVietnamTodayIso(now);
   const notifications: SystemNotification[] = [];
 
   for (const rem of examReminders) {
@@ -547,6 +833,26 @@ export function generateSystemNotifications(
         targetType: 'exam',
         reminderId: rem.id,
         dueDate: rem.examDate,
+        urgencyRank: 0,
+        read: rem.seen || readIds.has(id),
+        createdAt: ev.reminderTriggerTime.toISOString(),
+      });
+    }
+  }
+
+  for (const rem of inspectionReminders) {
+    if (rem.cancelled || rem.completed) continue;
+    const ev = evaluateInspectionReminder(rem, now);
+    if (ev.isWithin24hWindow) {
+      const id = `inspection_24h_${rem.id}_${ev.scheduleKey}`;
+      notifications.push({
+        id,
+        category: 'inspection_24h',
+        title: `Nhắc lịch thanh tra (24h): ${rem.title}`,
+        subtitle: `${rem.startTime} ngày ${formatDisplayDate(rem.inspectionDate)}${rem.location ? ` · ${rem.location}` : ''} · ${ev.remainingLabel}`,
+        targetType: 'inspection',
+        reminderId: rem.id,
+        dueDate: rem.inspectionDate,
         urgencyRank: 0,
         read: rem.seen || readIds.has(id),
         createdAt: ev.reminderTriggerTime.toISOString(),
@@ -649,9 +955,10 @@ export function generateSystemNotifications(
 
     // Stale un-updated task (>= 7 days since updatedAt while active)
     if (task.status === 'Đang thực hiện' || task.status === 'Chờ xử lý') {
-      const staleDays = diffDaysBetweenDates(task.updatedAt.slice(0, 10), todayStr);
+      const updatedVnDate = getVietnamIsoDateFromTimestamp(task.updatedAt);
+      const staleDays = diffDaysBetweenDates(updatedVnDate, todayStr);
       if (staleDays >= 7) {
-        const id = `stale_${task.id}_${task.updatedAt.slice(0, 10)}`;
+        const id = `stale_${task.id}_${updatedVnDate}`;
         notifications.push({
           id,
           category: 'stale',
@@ -713,7 +1020,7 @@ export function getTaskYearByMode(
     return getTaskManagementYear(task);
   }
   let raw = '';
-  if (mode === 'createdAt') raw = task.createdAt;
+  if (mode === 'createdAt') raw = getVietnamIsoDateFromTimestamp(task.createdAt);
   else if (mode === 'startDate') raw = task.startDate;
   else if (mode === 'actualCompletedDate') raw = task.actualCompletedDate ?? '';
   else if (mode === 'initialDueDate') raw = task.initialDueDate;
@@ -815,7 +1122,7 @@ export function computeDashboardMetrics(
     }
 
     if (task.status === 'Hoàn thành') {
-      const compDate = task.actualCompletedDate || task.updatedAt.slice(0, 10);
+      const compDate = task.actualCompletedDate || getVietnamIsoDateFromTimestamp(task.updatedAt);
       if (compDate <= task.currentDueDate) {
         onTimeCompleted += 1;
       } else {
@@ -866,7 +1173,7 @@ export function computeDashboardMetrics(
     yearsSet.add(getTaskManagementYear(t));
   }
   if (yearsSet.size === 0) {
-    yearsSet.add(new Date().getFullYear());
+    yearsSet.add(getVietnamCurrentYear());
   }
   const yearlyTrends = Array.from(yearsSet)
     .sort((a, b) => a - b)
@@ -979,7 +1286,7 @@ export function filterTasksForAnnualReport(
 
     const compareDate =
       filters.dateMode === 'createdAt'
-        ? task.createdAt.slice(0, 10)
+        ? getVietnamIsoDateFromTimestamp(task.createdAt)
         : filters.dateMode === 'startDate' || filters.dateMode === 'managementYear'
         ? task.startDate
         : filters.dateMode === 'actualCompletedDate'
@@ -1044,7 +1351,7 @@ export function computeAnnualReportSummary(
 
     if (snap.effectiveStatus === 'Hoàn thành') {
       completed += 1;
-      const compDate = t.actualCompletedDate || t.updatedAt.slice(0, 10);
+      const compDate = t.actualCompletedDate || getVietnamIsoDateFromTimestamp(t.updatedAt);
       if (t.extensions.length > 0) {
         completedAfterExtension += 1;
       } else if (compDate <= t.initialDueDate) {
@@ -1519,7 +1826,7 @@ export function getPeriodDateRange(
     const q = Math.min(4, Math.max(1, Math.round(periodValue)));
     const startMonth = (q - 1) * 3 + 1;
     const endMonth = q * 3;
-    const lastDay = new Date(year, endMonth, 0).getDate();
+    const lastDay = new Date(Date.UTC(year, endMonth, 0)).getUTCDate();
     return {
       fromDate: `${year}-${String(startMonth).padStart(2, '0')}-01`,
       toDate: `${year}-${String(endMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
@@ -1528,7 +1835,7 @@ export function getPeriodDateRange(
   }
   if (periodType === 'month') {
     const m = Math.min(12, Math.max(1, Math.round(periodValue)));
-    const lastDay = new Date(year, m, 0).getDate();
+    const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
     return {
       fromDate: `${year}-${String(m).padStart(2, '0')}-01`,
       toDate: `${year}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,

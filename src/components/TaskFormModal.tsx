@@ -17,11 +17,13 @@ import {
   getTaskManagementYear,
   getVietnamTodayIso,
   instantiateDraftStagesFromTemplate,
+  isValidIsoCalendarDate,
   isYearLocked,
   recalculateDraftStagesForStartDate,
   sortManagedYearsNewestFirst,
 } from '../utils/workRules';
 import { getNextTaskCodePreview } from '../utils/taskCode';
+import { VietnameseDateInput } from './VietnameseDateInput';
 
 interface TaskFormModalProps {
   open: boolean;
@@ -52,6 +54,9 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [description, setDescription] = useState('');
   const [startDate, setStartDate] = useState('');
   const [initialDueDate, setInitialDueDate] = useState('');
+  const [startDateError, setStartDateError] = useState<string | null>(null);
+  const [dueDateError, setDueDateError] = useState<string | null>(null);
+  const [stageDateErrors, setStageDateErrors] = useState<Record<number, string | null>>({});
   const [priority, setPriority] = useState<PriorityLevel>(state.settings.defaultPriority);
   const [status, setStatus] = useState<TaskStatus>('Chưa thực hiện');
   const [notesSummary, setNotesSummary] = useState('');
@@ -111,6 +116,9 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setAttachments([]);
       setDraftStages([]);
     }
+    setStartDateError(null);
+    setDueDateError(null);
+    setStageDateErrors({});
     setError('');
     setIsSubmitting(false);
   }, [
@@ -226,9 +234,31 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setError('Vui lòng chọn mảng công việc.');
       return;
     }
-    if (!startDate || !initialDueDate) {
-      setError('Vui lòng nhập đầy đủ ngày bắt đầu và hạn hoàn thành.');
+    if (startDateError) {
+      setError(startDateError);
       return;
+    }
+    if (!editingTask && dueDateError) {
+      setError(dueDateError);
+      return;
+    }
+    if (!startDate || !isValidIsoCalendarDate(startDate) || !initialDueDate || !isValidIsoCalendarDate(initialDueDate)) {
+      setError('Vui lòng nhập đầy đủ ngày bắt đầu và hạn hoàn thành hợp lệ (dd/mm/yyyy).');
+      return;
+    }
+    if (!editingTask) {
+      const firstInvalidStage = Object.entries(stageDateErrors).find(([, msg]) => Boolean(msg));
+      if (firstInvalidStage) {
+        setError(`Công đoạn ${Number(firstInvalidStage[0]) + 1}: ${firstInvalidStage[1]}`);
+        return;
+      }
+      for (let i = 0; i < draftStages.length; i += 1) {
+        const ds = draftStages[i];
+        if (ds.dueDate && !isValidIsoCalendarDate(ds.dueDate)) {
+          setError(`Hạn hoàn thành công đoạn ${i + 1} không hợp lệ (định dạng dd/mm/yyyy).`);
+          return;
+        }
+      }
     }
     if (editingLockedYear) {
       setError(`Năm quản lý ${getTaskManagementYear(editingTask!)} đang bị khóa. Không thể chỉnh sửa công việc.`);
@@ -554,29 +584,31 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label htmlFor="task-start-date" className="block text-xs font-medium text-[#3E2723] mb-1">
-                Ngày bắt đầu *
+                Ngày bắt đầu (dd/mm/yyyy) *
               </label>
-              <input
+              <VietnameseDateInput
                 id="task-start-date"
-                type="date"
+                required
                 value={startDate}
-                onChange={(e) => handleStartDateChange(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+                onChange={handleStartDateChange}
+                onValidityChange={setStartDateError}
+                ariaLabel="Ngày bắt đầu"
               />
             </div>
 
             <div>
               <label htmlFor="task-due-date" className="block text-xs font-medium text-[#3E2723] mb-1">
-                Hạn hoàn thành {editingTask ? '(Ban đầu)' : '*'}
+                Hạn hoàn thành {editingTask ? '(Ban đầu)' : '(dd/mm/yyyy) *'}
               </label>
-              <input
+              <VietnameseDateInput
                 id="task-due-date"
-                type="date"
+                required={!editingTask}
                 disabled={Boolean(editingTask)}
                 value={initialDueDate}
-                onChange={(e) => setInitialDueDate(e.target.value)}
-                title={editingTask ? 'Sử dụng chức năng Gia hạn để thay đổi hạn hoàn thành' : ''}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg disabled:bg-[#F6F5F2] disabled:text-[#64748B] focus:outline-none focus:border-[#B8860B]"
+                onChange={setInitialDueDate}
+                onValidityChange={setDueDateError}
+                ariaLabel="Hạn hoàn thành"
+                title={editingTask ? 'Sử dụng chức năng Gia hạn để thay đổi hạn hoàn thành' : 'Định dạng dd/mm/yyyy'}
               />
             </div>
 
@@ -790,12 +822,14 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                       />
                       <span className="text-[11px] text-[#64748B]">ngày</span>
                     </div>
-                    <input
-                      type="date"
+                    <VietnameseDateInput
+                      compact
                       value={ds.dueDate}
-                      aria-label={`Hạn hoàn thành công đoạn ${idx + 1}`}
-                      onChange={(e) => {
-                        const newDue = e.target.value;
+                      ariaLabel={`Hạn hoàn thành công đoạn ${idx + 1}`}
+                      onValidityChange={(msg) =>
+                        setStageDateErrors((prev) => ({ ...prev, [idx]: msg }))
+                      }
+                      onChange={(newDue) => {
                         const computedOffset =
                           startDate && newDue
                             ? Math.max(0, diffDaysBetweenDates(startDate, newDue))
@@ -808,7 +842,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
                           )
                         );
                       }}
-                      className="px-2.5 py-1.5 text-xs font-mono bg-white border border-[#D6D3CD] rounded-md"
+                      className="w-[140px]"
                     />
                     <label className="inline-flex items-center gap-1 text-xs text-[#44403C]">
                       <input

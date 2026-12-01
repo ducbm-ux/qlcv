@@ -229,17 +229,58 @@ service cloud.firestore {
         && data.serverUpdatedAt is timestamp;
     }
 
+    function isValidInspectionReminder(data, reminderId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'content', 'inspectionDate', 'startTime', 'location',
+          'notes', 'seen', 'cancelled', 'notifiedKey', 'createdAt', 'updatedAt',
+          'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'content', 'inspectionDate', 'startTime', 'endTime',
+          'location', 'inspectedUnit', 'participants', 'notes', 'linkedTaskId',
+          'seen', 'cancelled', 'completed', 'completedAt', 'notifiedKey',
+          'createdAt', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+        ])
+        && isValidId(data.id) && data.id == reminderId
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.content is string && data.content.size() <= 2000
+        && data.inspectionDate is string && data.inspectionDate.size() >= 10 && data.inspectionDate.size() <= 32
+        && data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 16
+        && (!data.keys().hasAny(['endTime']) || (data.endTime is string && data.endTime.size() <= 16))
+        && data.location is string && data.location.size() <= 240
+        && (!data.keys().hasAny(['inspectedUnit']) || (data.inspectedUnit is string && data.inspectedUnit.size() <= 240))
+        && (!data.keys().hasAny(['participants']) || (data.participants is string && data.participants.size() <= 500))
+        && data.notes is string && data.notes.size() <= 2000
+        && (!data.keys().hasAny(['linkedTaskId']) || (data.linkedTaskId is string && data.linkedTaskId.size() <= 128))
+        && data.seen is bool
+        && data.cancelled is bool
+        && (!data.keys().hasAny(['completed']) || data.completed is bool)
+        && (!data.keys().hasAny(['completedAt']) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && data.notifiedKey is string && data.notifiedKey.size() <= 160
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverCreatedAt is timestamp
+        && data.serverUpdatedAt is timestamp;
+    }
+
     function isValidTaskYearCounter(data, counterId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'year', 'lastSequence', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'year', 'lastSequence', 'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
+          'id', 'ownerId', 'year', 'lastSequence', 'reusableSequences',
+          'updatedAt', 'serverCreatedAt', 'serverUpdatedAt'
         ])
         && isValidId(data.id) && data.id == counterId
         && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
         && data.year is number && data.year >= 1900 && data.year <= 2199
         && data.lastSequence is number && data.lastSequence >= 0 && data.lastSequence <= 10000000
+        && (!data.keys().hasAny(['reusableSequences']) || (
+          data.reusableSequences is list
+          && data.reusableSequences.size() <= 500
+          && (data.reusableSequences.size() == 0 || (data.reusableSequences[0] is number && data.reusableSequences[0] >= 1 && data.reusableSequences[0] <= 10000000))
+        ))
         && data.updatedAt is string && data.updatedAt.size() <= 64
         && data.serverCreatedAt is timestamp
         && data.serverUpdatedAt is timestamp;
@@ -279,12 +320,21 @@ service cloud.firestore {
       allow update: if isValidId(userId) && isOwner(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
-        && incoming().serverCreatedAt == existing().serverCreatedAt
+        && (
+          (existing().keys().hasAny(['serverCreatedAt']) && incoming().serverCreatedAt == existing().serverCreatedAt)
+          || (!existing().keys().hasAny(['serverCreatedAt']) && incoming().serverCreatedAt == request.time)
+        )
         && incoming().serverUpdatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'email', 'displayName', 'defaultYear', 'defaultReminderDays', 'defaultPriority',
-          'density', 'defaultTaskView', 'browserNotifications', 'serverUpdatedAt'
-        ]);
+        && (
+          (existing().keys().hasAny(['serverCreatedAt']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'defaultYear', 'defaultReminderDays', 'defaultPriority',
+            'density', 'defaultTaskView', 'browserNotifications', 'serverUpdatedAt'
+          ]))
+          || (!existing().keys().hasAny(['serverCreatedAt']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'defaultYear', 'defaultReminderDays', 'defaultPriority',
+            'density', 'defaultTaskView', 'browserNotifications', 'serverCreatedAt', 'serverUpdatedAt'
+          ]))
+        );
       allow delete: if false;
 
       match /years/{yearId} {
@@ -346,7 +396,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().serverCreatedAt == existing().serverCreatedAt
           && incoming().serverUpdatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId))
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId))
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'domainId', 'managementYear', 'description', 'startDate', 'currentDueDate',
             'actualCompletedDate', 'priority', 'status', 'manualProgress',
@@ -369,13 +419,12 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().ownerId == existing().ownerId
           && incoming().year == existing().year
-          && incoming().lastSequence >= existing().lastSequence
           && incoming().serverCreatedAt == existing().serverCreatedAt
           && incoming().serverUpdatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'lastSequence', 'updatedAt', 'serverUpdatedAt'
+            'lastSequence', 'reusableSequences', 'updatedAt', 'serverUpdatedAt'
           ]);
-        allow delete: if false;
+        allow delete: if isValidId(userId) && isValidId(counterId) && isOwner(userId);
       }
 
       match /templates/{templateId} {
@@ -393,7 +442,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().serverCreatedAt == existing().serverCreatedAt
           && incoming().serverUpdatedAt == request.time
-          && exists(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId))
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/domains/$(incoming().domainId))
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'domainId', 'description', 'defaultNotes', 'defaultPriority',
             'isFrequent', 'stages', 'usageCount', 'updatedAt', 'serverUpdatedAt'
@@ -419,6 +468,28 @@ service cloud.firestore {
             'title', 'examFormat', 'examDate', 'startTime', 'endTime', 'location',
             'proctor', 'notes', 'linkedTaskId', 'seen', 'cancelled', 'completed',
             'completedAt', 'notifiedKey', 'updatedAt', 'serverUpdatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+      }
+
+      match /inspectionReminders/{reminderId} {
+        allow get: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(reminderId) && isOwner(userId)
+          && isValidInspectionReminder(incoming(), reminderId)
+          && incoming().serverCreatedAt == request.time
+          && incoming().serverUpdatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(reminderId) && isOwner(userId)
+          && isValidInspectionReminder(incoming(), reminderId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().serverCreatedAt == existing().serverCreatedAt
+          && incoming().serverUpdatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'content', 'inspectionDate', 'startTime', 'endTime', 'location',
+            'inspectedUnit', 'participants', 'notes', 'linkedTaskId', 'seen', 'cancelled',
+            'completed', 'completedAt', 'notifiedKey', 'updatedAt', 'serverUpdatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(reminderId) && isOwner(userId);
       }

@@ -12,7 +12,10 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  getDoc,
+  getDocFromServer,
   getDocs,
+  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -29,6 +32,7 @@ import {
   DomainColorKey,
   ExamReminder,
   ExtensionRecord,
+  InspectionReminder,
   ManagedYear,
   NavSection,
   PriorityLevel,
@@ -46,6 +50,7 @@ import {
   YearStatus,
 } from '../types/work';
 import {
+  CORE_DOMAINS,
   createInitialSeedState,
   DEFAULT_SETTINGS,
   INITIAL_MANAGED_YEARS,
@@ -59,13 +64,14 @@ import {
   canPauseTask,
   deriveStatusFromProgress,
   evaluateExamReminder,
+  evaluateInspectionReminder,
   formatDisplayDate,
-  formatIsoDateLocal,
   generateSystemNotifications,
   generateUniqueDomainCode,
   getEffectiveCreationYear,
   getResumedStatusFromProgress,
   getTaskManagementYear,
+  getVietnamCurrentYear,
   getVietnamTodayIso,
   isYearLocked,
   resolveActiveDefaultYear,
@@ -75,6 +81,10 @@ import {
 import {
   allocateBatchTaskCodes,
   allocateNextTaskCode,
+  allocateTaskCodeFromCounterState,
+  computeCounterAfterTaskDeletion,
+  computeGapSequencesForYear,
+  parseTaskCode,
   reconcileTaskCounters,
 } from '../utils/taskCode';
 import {
@@ -82,18 +92,39 @@ import {
   classifyGoogleSignInError,
   DomainAuthorizationStatus,
 } from '../utils/firebaseAuthDiagnostics';
+import {
+  applyBackupRestorePlan,
+  BackupRestoreMode,
+  classifyFirestoreSyncError,
+  ExtendedCloudSyncStatus,
+  hasEntityContentChanged,
+  incrementSparkUsage,
+  loadDailySparkUsage,
+  normalizeActivityLogForFirestore,
+  normalizeDomainForFirestore,
+  normalizeExamReminderForFirestore,
+  normalizeInspectionReminderForFirestore,
+  normalizeManagedYearForFirestore,
+  normalizeTaskCounterForFirestore,
+  normalizeTaskForFirestore,
+  normalizeTemplateForFirestore,
+  normalizeUserProfileForFirestore,
+  reconcileCollections,
+  SparkDailyUsage,
+  SyncConflictItem,
+} from '../utils/firebaseSync';
 import { ExamImportCommitPlan } from '../utils/examImport';
 import {
   auth,
   checkProjectAuthorizedDomains,
   db,
   googleProvider,
-  handleFirestoreError,
   OperationType,
   testFirestoreConnection,
 } from '../firebase';
 
 const STORAGE_KEY = 'pwm_bmd_workspace_v1';
+const PRE_SYNC_BACKUP_KEY = 'pwm_bmd_pre_sync_backup_v1';
 
 interface ToastMessage {
   id: string;
@@ -119,6 +150,9 @@ interface WorkContextValue {
   selectedExamReminderId: string | null;
   openExamReminderDetail: (reminderId: string) => void;
   closeExamReminderDetail: () => void;
+  selectedInspectionReminderId: string | null;
+  openInspectionReminderDetail: (reminderId: string) => void;
+  closeInspectionReminderDetail: () => void;
   nowTick: Date;
   notifications: SystemNotification[];
   unreadNotificationCount: number;
@@ -131,15 +165,23 @@ interface WorkContextValue {
   // Auth & Cloud Sync
   authUser: User | null;
   authLoading: boolean;
-  cloudSyncStatus: 'local' | 'syncing' | 'synced' | 'error';
+  isOnline: boolean;
+  hasPendingWrites: boolean;
+  cloudSyncStatus: ExtendedCloudSyncStatus;
+  lastSyncError: string | null;
+  syncConflicts: SyncConflictItem[];
+  sparkUsage: SparkDailyUsage;
+  hasPreSyncBackup: boolean;
   authError: ClassifiedGoogleAuthError | null;
   domainAuthStatus: DomainAuthorizationStatus | null;
   isCheckingAuthDomains: boolean;
   clearAuthError: () => void;
+  clearSyncConflicts: () => void;
   recheckAuthorizedDomains: () => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signOutGoogle: () => Promise<void>;
   syncLocalToCloud: () => Promise<void>;
+  restorePreSyncBackup: () => void;
 
   // Managed Year CRUD
   createManagedYear: (input: {
@@ -307,6 +349,38 @@ interface WorkContextValue {
     invalidCount: number;
   }>;
 
+  // Inspection Reminders
+  createInspectionReminder: (input: {
+    title: string;
+    content: string;
+    inspectionDate: string;
+    startTime: string;
+    endTime?: string;
+    location: string;
+    inspectedUnit?: string;
+    participants?: string;
+    notes: string;
+    linkedTaskId?: string;
+  }) => void;
+  updateInspectionReminder: (
+    id: string,
+    input: {
+      title: string;
+      content: string;
+      inspectionDate: string;
+      startTime: string;
+      endTime?: string;
+      location: string;
+      inspectedUnit?: string;
+      participants?: string;
+      notes: string;
+      linkedTaskId?: string;
+    }
+  ) => void;
+  markInspectionReminderSeen: (id: string) => void;
+  toggleInspectionReminderCompleted: (id: string) => void;
+  deleteOrCancelInspectionReminder: (id: string, mode: 'cancel' | 'delete') => void;
+
   // Work Templates CRUD
   createTemplate: (input: {
     name: string;
@@ -338,7 +412,7 @@ interface WorkContextValue {
 
   // Settings, Backup, Restore, Import
   updateSettings: (updates: Partial<UserSettings>) => void;
-  restoreWorkspaceState: (newState: AppWorkspaceState) => void;
+  restoreWorkspaceState: (newState: AppWorkspaceState, mode?: BackupRestoreMode) => void;
   importTasksBatch: (tasks: WorkTask[]) => Promise<void>;
 }
 
@@ -361,7 +435,7 @@ function ensureManagedYearsConsistency(
   for (const t of tasks) {
     needed.add(getTaskManagementYear(t));
   }
-  const refYear = typeof defaultYear === 'number' ? defaultYear : new Date().getFullYear();
+  const refYear = typeof defaultYear === 'number' ? defaultYear : getVietnamCurrentYear();
   const nowIso = new Date().toISOString();
   for (const yr of needed) {
     if (!presentYears.has(yr) && Number.isFinite(yr) && yr >= 1900 && yr <= 2199) {
@@ -425,12 +499,24 @@ function loadInitialLocalState(): AppWorkspaceState {
               completed: Boolean(r.completed),
             }))
           : createInitialSeedState().examReminders;
+        const normalizedInspectionReminders = Array.isArray(parsed.inspectionReminders)
+          ? parsed.inspectionReminders.map((r) => ({
+              ...r,
+              content: r.content || '',
+              endTime: r.endTime || '',
+              inspectedUnit: r.inspectedUnit || '',
+              participants: r.participants || '',
+              linkedTaskId: r.linkedTaskId || '',
+              completed: Boolean(r.completed),
+            }))
+          : createInitialSeedState().inspectionReminders;
         return {
           ...createInitialSeedState(),
           ...parsed,
           tasks: normalizedTasks,
           taskCounters: reconcileTaskCounters(parsed.taskCounters, normalizedTasks, managedYears),
           examReminders: normalizedReminders,
+          inspectionReminders: normalizedInspectionReminders,
           managedYears,
           templates: Array.isArray(parsed.templates) ? parsed.templates : INITIAL_WORK_TEMPLATES,
           settings: mergedSettings,
@@ -452,22 +538,6 @@ function loadInitialLocalState(): AppWorkspaceState {
   return seed;
 }
 
-function sanitizeForFirestore<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeForFirestore(item)) as unknown as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = sanitizeForFirestore(v);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
-
 export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<AppWorkspaceState>(() => loadInitialLocalState());
   const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
@@ -483,12 +553,29 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [taskStatusQuickFilter, setTaskStatusQuickFilter] = useState<string>('ALL');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedExamReminderId, setSelectedExamReminderId] = useState<string | null>(null);
+  const [selectedInspectionReminderId, setSelectedInspectionReminderId] = useState<string | null>(
+    null
+  );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [hasPendingWrites, setHasPendingWrites] = useState<boolean>(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>([]);
+  const [sparkUsage, setSparkUsage] = useState<SparkDailyUsage>(() => loadDailySparkUsage());
+  const [hasPreSyncBackup, setHasPreSyncBackup] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(PRE_SYNC_BACKUP_KEY));
+    } catch {
+      return false;
+    }
+  });
   const [authError, setAuthError] = useState<ClassifiedGoogleAuthError | null>(null);
   const [domainAuthStatus, setDomainAuthStatus] = useState<DomainAuthorizationStatus | null>(null);
   const [isCheckingAuthDomains, setIsCheckingAuthDomains] = useState<boolean>(false);
@@ -496,8 +583,99 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const pendingGroupsRef = useRef<Set<string>>(new Set());
+  const syncedServerIdsRef = useRef<{
+    userProfile: boolean;
+    years: Set<string>;
+    domains: Set<string>;
+    tasks: Set<string>;
+    templates: Set<string>;
+    reminders: Set<string>;
+    inspectionReminders: Set<string>;
+    logs: Set<string>;
+    counters: Set<string>;
+  }>({
+    userProfile: false,
+    years: new Set(),
+    domains: new Set(),
+    tasks: new Set(),
+    templates: new Set(),
+    reminders: new Set(),
+    inspectionReminders: new Set(),
+    logs: new Set(),
+    counters: new Set(),
+  });
+  const syncedDocsSnapshotRef = useRef<{
+    years: Map<string, ManagedYear>;
+    domains: Map<string, WorkDomain>;
+    tasks: Map<string, WorkTask>;
+    templates: Map<string, WorkTemplate>;
+    reminders: Map<string, ExamReminder>;
+    inspectionReminders: Map<string, InspectionReminder>;
+  }>({
+    years: new Map(),
+    domains: new Map(),
+    tasks: new Map(),
+    templates: new Map(),
+    reminders: new Map(),
+    inspectionReminders: new Map(),
+  });
+  const knownCloudUpdatedAtRef = useRef<{
+    years: Map<string, string>;
+    domains: Map<string, string>;
+    tasks: Map<string, string>;
+    templates: Map<string, string>;
+    reminders: Map<string, string>;
+    inspectionReminders: Map<string, string>;
+  }>({
+    years: new Map(),
+    domains: new Map(),
+    tasks: new Map(),
+    templates: new Map(),
+    reminders: new Map(),
+    inspectionReminders: new Map(),
+  });
+
+  const untouchedSeedMaps = useMemo(() => {
+    const seed = createInitialSeedState();
+    return {
+      years: new Map(seed.managedYears.map((y) => [y.id, y.updatedAt])),
+      domains: new Map(seed.domains.map((d) => [d.id, d.updatedAt])),
+      tasks: new Map(seed.tasks.map((t) => [t.id, t.updatedAt])),
+      templates: new Map(seed.templates.map((t) => [t.id, t.updatedAt])),
+      reminders: new Map(seed.examReminders.map((r) => [r.id, r.updatedAt])),
+      inspectionReminders: new Map(seed.inspectionReminders.map((r) => [r.id, r.updatedAt])),
+    };
+  }, []);
+
+  const trackSparkOps = useCallback(
+    (delta: Partial<Pick<SparkDailyUsage, 'reads' | 'writes' | 'deletes'>>) => {
+      setSparkUsage((prev) => incrementSparkUsage(prev, delta));
+    },
+    []
+  );
+
+  const updateGroupPendingState = useCallback((group: string, pending: boolean) => {
+    if (pending) pendingGroupsRef.current.add(group);
+    else pendingGroupsRef.current.delete(group);
+    setHasPendingWrites(pendingGroupsRef.current.size > 0);
+  }, []);
+
+  const cloudSyncStatus: ExtendedCloudSyncStatus = useMemo(() => {
+    if (!authUser) return 'local';
+    if (!isOnline) return 'offline';
+    if (lastSyncError) return 'error';
+    if (isSyncingCloud) return 'syncing';
+    if (hasPendingWrites) return 'pending';
+    return 'synced';
+  }, [authUser, isOnline, lastSyncError, isSyncingCloud, hasPendingWrites]);
+
   const clearAuthError = useCallback(() => {
     setAuthError(null);
+  }, []);
+
+  const clearSyncConflicts = useCallback(() => {
+    setSyncConflicts([]);
   }, []);
 
   const recheckAuthorizedDomains = useCallback(async () => {
@@ -558,6 +736,83 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const recordSyncError = useCallback(
+    (error: unknown, operationType: OperationType, path: string | null, notifyToast = false) => {
+      const classified = classifyFirestoreSyncError(error);
+      const rawCode =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : classified.code;
+      const errInfo = {
+        kind: classified.kind,
+        label: classified.label,
+        code: rawCode || classified.code,
+        error: error instanceof Error ? error.message : String(error),
+        authInfo: {
+          userId: auth.currentUser?.uid,
+          email: auth.currentUser?.email,
+          emailVerified: auth.currentUser?.emailVerified,
+          isAnonymous: auth.currentUser?.isAnonymous,
+          tenantId: auth.currentUser?.tenantId,
+          providerInfo:
+            auth.currentUser?.providerData?.map((provider) => ({
+              providerId: provider.providerId,
+              email: provider.email,
+            })) || [],
+        },
+        operationType,
+        path,
+      };
+      console.error('Firestore Error:', JSON.stringify(errInfo, null, 2));
+      if (classified.kind === 'offline') {
+        // Offline writes queue smoothly in IndexedDB cache; don't mark fatal error
+        return;
+      }
+      setLastSyncError(classified.message);
+      if (
+        notifyToast ||
+        classified.kind === 'quota-exceeded' ||
+        classified.kind === 'permission-denied' ||
+        classified.kind === 'auth-error' ||
+        classified.kind === 'invalid-data' ||
+        classified.kind === 'config-error'
+      ) {
+        pushToast('error', classified.message);
+      }
+    },
+    [pushToast]
+  );
+
+  // Browser online/offline status listener for seamless multi-device sync feedback
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      setIsOnline(true);
+      setLastSyncError((prev) => (prev && prev.includes('Internet') ? null : prev));
+      if (auth.currentUser) {
+        pushToast(
+          'info',
+          'Đã khôi phục kết nối Internet. Các thay đổi ngoại tuyến đang được đồng bộ lên Cloud Firestore.'
+        );
+      }
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (auth.currentUser) {
+        pushToast(
+          'warning',
+          'Mất kết nối Internet. Bạn vẫn có thể tiếp tục làm việc; dữ liệu sẽ tự đồng bộ khi có mạng.'
+        );
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [pushToast]);
+
   // Persist to localStorage on every state update
   useEffect(() => {
     try {
@@ -584,157 +839,452 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthLoading(false);
       if (user) {
         setAuthError(null);
+        setLastSyncError(null);
       } else {
-        setCloudSyncStatus('local');
+        setIsSyncingCloud(false);
+        pendingGroupsRef.current.clear();
+        setHasPendingWrites(false);
+        setLastSyncError(null);
       }
     });
     return () => unsub();
   }, [recheckAuthorizedDomains]);
 
-  const syncYearDoc = useCallback(
-    async (managedYear: ManagedYear, isNew = false) => {
-      if (!authUser) return;
-      const path = `users/${authUser.uid}/years/${managedYear.id}`;
+  const ensureDomainExistsOnCloud = useCallback(
+    async (user: User, domainId: string, forceVerify = false) => {
+      if (!forceVerify && syncedServerIdsRef.current.domains.has(domainId)) return;
+      const domainRef = doc(db, 'users', user.uid, 'domains', domainId);
+      let snap;
+      if (forceVerify) {
+        try {
+          snap = await getDocFromServer(domainRef);
+        } catch {
+          snap = await getDoc(domainRef);
+        }
+      } else {
+        snap = await getDoc(domainRef);
+      }
+      trackSparkOps({ reads: 1 });
+      if (snap.exists()) {
+        syncedServerIdsRef.current.domains.add(domainId);
+        return;
+      }
+      const matchedDomain =
+        stateRef.current.domains.find((d) => d.id === domainId) ||
+        CORE_DOMAINS.find((d) => d.id === domainId) ||
+        CORE_DOMAINS[CORE_DOMAINS.length - 1];
+      const normalized = normalizeDomainForFirestore(
+        { ...matchedDomain, id: domainId },
+        user.uid
+      );
+      await setDoc(domainRef, {
+        ...normalized,
+        serverCreatedAt: serverTimestamp(),
+        serverUpdatedAt: serverTimestamp(),
+      });
+      syncedServerIdsRef.current.domains.add(domainId);
+      trackSparkOps({ writes: 1 });
+    },
+    [trackSparkOps]
+  );
+
+  const isPermissionDeniedError = (err: unknown): boolean => {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const combined = `${code} ${msg}`.toLowerCase();
+    return combined.includes('permission-denied') || combined.includes('insufficient permissions');
+  };
+
+  const getServerSnapSafe = async (ref: ReturnType<typeof doc>) => {
+    try {
+      return await getDocFromServer(ref);
+    } catch {
+      return await getDoc(ref);
+    }
+  };
+
+  const syncUserProfileDoc = useCallback(
+    async (user: User, nextSettings: UserSettings) => {
+      const path = `users/${user.uid}`;
+      let isNew = !syncedServerIdsRef.current.userProfile;
+      const userRef = doc(db, 'users', user.uid);
+      const buildAndWriteProfile = async (
+        forceServerCheck: boolean
+      ): Promise<void> => {
+        let existingHadDefaultYear = false;
+        let existingMissingServerCreatedAt = false;
+        if (
+          forceServerCheck ||
+          isNew ||
+          nextSettings.defaultYear === null ||
+          nextSettings.defaultYear === undefined
+        ) {
+          const existingSnap = forceServerCheck
+            ? await getServerSnapSafe(userRef)
+            : await getDoc(userRef);
+          trackSparkOps({ reads: 1 });
+          isNew = !existingSnap.exists();
+          if (existingSnap.exists()) {
+            syncedServerIdsRef.current.userProfile = true;
+            const existingData = existingSnap.data() as Record<string, unknown>;
+            existingHadDefaultYear = Object.prototype.hasOwnProperty.call(
+              existingData,
+              'defaultYear'
+            );
+            existingMissingServerCreatedAt = !existingData.serverCreatedAt;
+          } else {
+            syncedServerIdsRef.current.userProfile = false;
+          }
+        }
+        const basePayload = normalizeUserProfileForFirestore(user, nextSettings);
+        if (!isNew && nextSettings.defaultYear === null && existingHadDefaultYear) {
+          basePayload.defaultYear = deleteField();
+        }
+        basePayload.serverUpdatedAt = serverTimestamp();
+        if (isNew || existingMissingServerCreatedAt) {
+          basePayload.serverCreatedAt = serverTimestamp();
+        }
+        await setDoc(userRef, basePayload, { merge: !isNew });
+        syncedServerIdsRef.current.userProfile = true;
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+
       try {
-        const ref = doc(db, 'users', authUser.uid, 'years', managedYear.id);
-        const payload = sanitizeForFirestore({
-          ...managedYear,
-          ownerId: authUser.uid,
-          serverUpdatedAt: serverTimestamp(),
-          ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-        });
-        await setDoc(ref, payload, { merge: true });
+        await buildAndWriteProfile(false);
       } catch (error) {
-        handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+        if (isPermissionDeniedError(error)) {
+          try {
+            await buildAndWriteProfile(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
       }
     },
-    [authUser]
+    [recordSyncError, trackSparkOps]
+  );
+
+  const syncYearDoc = useCallback(
+    async (managedYear: ManagedYear, forceNew = false) => {
+      if (!authUser) return;
+      const path = `users/${authUser.uid}/years/${managedYear.id}`;
+      let isNew = forceNew || !syncedServerIdsRef.current.years.has(managedYear.id);
+      const ref = doc(db, 'users', authUser.uid, 'years', managedYear.id);
+      const attemptWrite = async (forceServerCheck: boolean) => {
+        if (forceServerCheck || (!forceNew && isNew)) {
+          const snap = forceServerCheck ? await getServerSnapSafe(ref) : await getDoc(ref);
+          trackSparkOps({ reads: 1 });
+          isNew = !snap.exists();
+          if (!isNew) syncedServerIdsRef.current.years.add(managedYear.id);
+          else syncedServerIdsRef.current.years.delete(managedYear.id);
+        }
+        const normalized = normalizeManagedYearForFirestore(managedYear, authUser.uid);
+        const payload: Record<string, unknown> = {
+          ...normalized,
+          serverUpdatedAt: serverTimestamp(),
+          ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+        };
+        await setDoc(ref, payload, { merge: !isNew });
+        syncedServerIdsRef.current.years.add(managedYear.id);
+        syncedDocsSnapshotRef.current.years.set(managedYear.id, managedYear);
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+      try {
+        await attemptWrite(false);
+      } catch (error) {
+        if (isPermissionDeniedError(error)) {
+          try {
+            await attemptWrite(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+      }
+    },
+    [authUser, recordSyncError, trackSparkOps]
   );
 
   const syncDomainDoc = useCallback(
-    async (domain: WorkDomain, isNew = false) => {
+    async (domain: WorkDomain, forceNew = false) => {
       if (!authUser) return;
       const path = `users/${authUser.uid}/domains/${domain.id}`;
-      try {
-        const ref = doc(db, 'users', authUser.uid, 'domains', domain.id);
-        const payload = sanitizeForFirestore({
-          ...domain,
-          ownerId: authUser.uid,
+      let isNew = forceNew || !syncedServerIdsRef.current.domains.has(domain.id);
+      const ref = doc(db, 'users', authUser.uid, 'domains', domain.id);
+      const attemptWrite = async (forceServerCheck: boolean) => {
+        if (forceServerCheck || (!forceNew && isNew)) {
+          const snap = forceServerCheck ? await getServerSnapSafe(ref) : await getDoc(ref);
+          trackSparkOps({ reads: 1 });
+          isNew = !snap.exists();
+          if (!isNew) syncedServerIdsRef.current.domains.add(domain.id);
+          else syncedServerIdsRef.current.domains.delete(domain.id);
+        }
+        const normalized = normalizeDomainForFirestore(domain, authUser.uid);
+        const payload: Record<string, unknown> = {
+          ...normalized,
           serverUpdatedAt: serverTimestamp(),
           ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-        });
-        await setDoc(ref, payload, { merge: true });
+        };
+        await setDoc(ref, payload, { merge: !isNew });
+        syncedServerIdsRef.current.domains.add(domain.id);
+        syncedDocsSnapshotRef.current.domains.set(domain.id, domain);
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+      try {
+        await attemptWrite(false);
       } catch (error) {
-        handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+        if (isPermissionDeniedError(error)) {
+          try {
+            await attemptWrite(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
       }
     },
-    [authUser]
+    [authUser, recordSyncError, trackSparkOps]
   );
 
   const syncTaskDoc = useCallback(
-    async (task: WorkTask, isNew = false) => {
+    async (task: WorkTask, forceNew = false) => {
       if (!authUser) return;
       const path = `users/${authUser.uid}/tasks/${task.id}`;
-      try {
-        const ref = doc(db, 'users', authUser.uid, 'tasks', task.id);
-        const payload = sanitizeForFirestore({
-          ...task,
-          ownerId: authUser.uid,
+      let isNew = forceNew || !syncedServerIdsRef.current.tasks.has(task.id);
+      const ref = doc(db, 'users', authUser.uid, 'tasks', task.id);
+      const attemptWrite = async (forceServerCheck: boolean) => {
+        await ensureDomainExistsOnCloud(authUser, task.domainId, forceServerCheck);
+        if (forceServerCheck || (!forceNew && isNew)) {
+          const snap = forceServerCheck ? await getServerSnapSafe(ref) : await getDoc(ref);
+          trackSparkOps({ reads: 1 });
+          isNew = !snap.exists();
+          if (!isNew) syncedServerIdsRef.current.tasks.add(task.id);
+          else syncedServerIdsRef.current.tasks.delete(task.id);
+        }
+        const normalized = normalizeTaskForFirestore(task, authUser.uid);
+        const payload: Record<string, unknown> = {
+          ...normalized,
           serverUpdatedAt: serverTimestamp(),
           ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-        });
-        await setDoc(ref, payload, { merge: true });
+        };
+        await setDoc(ref, payload, { merge: !isNew });
+        syncedServerIdsRef.current.tasks.add(task.id);
+        syncedDocsSnapshotRef.current.tasks.set(task.id, task);
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+      try {
+        await attemptWrite(false);
       } catch (error) {
-        handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+        if (isPermissionDeniedError(error)) {
+          try {
+            await attemptWrite(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
       }
     },
-    [authUser]
+    [authUser, ensureDomainExistsOnCloud, recordSyncError, trackSparkOps]
   );
 
   const syncTemplateDoc = useCallback(
-    async (template: WorkTemplate, isNew = false) => {
+    async (template: WorkTemplate, forceNew = false) => {
       if (!authUser) return;
       const path = `users/${authUser.uid}/templates/${template.id}`;
-      try {
-        const ref = doc(db, 'users', authUser.uid, 'templates', template.id);
-        const payload = sanitizeForFirestore({
-          ...template,
-          ownerId: authUser.uid,
+      let isNew = forceNew || !syncedServerIdsRef.current.templates.has(template.id);
+      const ref = doc(db, 'users', authUser.uid, 'templates', template.id);
+      const attemptWrite = async (forceServerCheck: boolean) => {
+        await ensureDomainExistsOnCloud(authUser, template.domainId, forceServerCheck);
+        if (forceServerCheck || (!forceNew && isNew)) {
+          const snap = forceServerCheck ? await getServerSnapSafe(ref) : await getDoc(ref);
+          trackSparkOps({ reads: 1 });
+          isNew = !snap.exists();
+          if (!isNew) syncedServerIdsRef.current.templates.add(template.id);
+          else syncedServerIdsRef.current.templates.delete(template.id);
+        }
+        const normalized = normalizeTemplateForFirestore(template, authUser.uid);
+        const payload: Record<string, unknown> = {
+          ...normalized,
           serverUpdatedAt: serverTimestamp(),
           ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-        });
-        await setDoc(ref, payload, { merge: true });
+        };
+        await setDoc(ref, payload, { merge: !isNew });
+        syncedServerIdsRef.current.templates.add(template.id);
+        syncedDocsSnapshotRef.current.templates.set(template.id, template);
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+      try {
+        await attemptWrite(false);
       } catch (error) {
-        handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+        if (isPermissionDeniedError(error)) {
+          try {
+            await attemptWrite(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
       }
     },
-    [authUser]
+    [authUser, ensureDomainExistsOnCloud, recordSyncError, trackSparkOps]
   );
 
   const syncReminderDoc = useCallback(
-    async (rem: ExamReminder, isNew = false) => {
+    async (rem: ExamReminder, forceNew = false) => {
       if (!authUser) return;
       const path = `users/${authUser.uid}/examReminders/${rem.id}`;
-      try {
-        const ref = doc(db, 'users', authUser.uid, 'examReminders', rem.id);
-        const payload = sanitizeForFirestore({
-          ...rem,
-          ownerId: authUser.uid,
+      let isNew = forceNew || !syncedServerIdsRef.current.reminders.has(rem.id);
+      const ref = doc(db, 'users', authUser.uid, 'examReminders', rem.id);
+      const attemptWrite = async (forceServerCheck: boolean) => {
+        if (forceServerCheck || (!forceNew && isNew)) {
+          const snap = forceServerCheck ? await getServerSnapSafe(ref) : await getDoc(ref);
+          trackSparkOps({ reads: 1 });
+          isNew = !snap.exists();
+          if (!isNew) syncedServerIdsRef.current.reminders.add(rem.id);
+          else syncedServerIdsRef.current.reminders.delete(rem.id);
+        }
+        const normalized = normalizeExamReminderForFirestore(rem, authUser.uid);
+        const payload: Record<string, unknown> = {
+          ...normalized,
           serverUpdatedAt: serverTimestamp(),
           ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-        });
-        await setDoc(ref, payload, { merge: true });
+        };
+        await setDoc(ref, payload, { merge: !isNew });
+        syncedServerIdsRef.current.reminders.add(rem.id);
+        syncedDocsSnapshotRef.current.reminders.set(rem.id, rem);
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+      try {
+        await attemptWrite(false);
       } catch (error) {
-        handleFirestoreError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+        if (isPermissionDeniedError(error)) {
+          try {
+            await attemptWrite(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
       }
     },
-    [authUser]
+    [authUser, recordSyncError, trackSparkOps]
+  );
+
+  const syncInspectionReminderDoc = useCallback(
+    async (rem: InspectionReminder, forceNew = false) => {
+      if (!authUser) return;
+      const path = `users/${authUser.uid}/inspectionReminders/${rem.id}`;
+      let isNew = forceNew || !syncedServerIdsRef.current.inspectionReminders.has(rem.id);
+      const ref = doc(db, 'users', authUser.uid, 'inspectionReminders', rem.id);
+      const attemptWrite = async (forceServerCheck: boolean) => {
+        if (forceServerCheck || (!forceNew && isNew)) {
+          const snap = forceServerCheck ? await getServerSnapSafe(ref) : await getDoc(ref);
+          trackSparkOps({ reads: 1 });
+          isNew = !snap.exists();
+          if (!isNew) syncedServerIdsRef.current.inspectionReminders.add(rem.id);
+          else syncedServerIdsRef.current.inspectionReminders.delete(rem.id);
+        }
+        const normalized = normalizeInspectionReminderForFirestore(rem, authUser.uid);
+        const payload: Record<string, unknown> = {
+          ...normalized,
+          serverUpdatedAt: serverTimestamp(),
+          ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+        };
+        await setDoc(ref, payload, { merge: !isNew });
+        syncedServerIdsRef.current.inspectionReminders.add(rem.id);
+        syncedDocsSnapshotRef.current.inspectionReminders.set(rem.id, rem);
+        trackSparkOps({ writes: 1 });
+        setLastSyncError(null);
+      };
+      try {
+        await attemptWrite(false);
+      } catch (error) {
+        if (isPermissionDeniedError(error)) {
+          try {
+            await attemptWrite(true);
+            return;
+          } catch (retryError) {
+            recordSyncError(retryError, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+            return;
+          }
+        }
+        recordSyncError(error, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+      }
+    },
+    [authUser, recordSyncError, trackSparkOps]
   );
 
   const syncLogDoc = useCallback(
     async (log: ActivityLog) => {
       if (!authUser) return;
+      if (syncedServerIdsRef.current.logs.has(log.id)) return;
       const path = `users/${authUser.uid}/activityLogs/${log.id}`;
       try {
         const ref = doc(db, 'users', authUser.uid, 'activityLogs', log.id);
-        const payload = sanitizeForFirestore({
-          ...log,
-          ownerId: authUser.uid,
+        const normalized = normalizeActivityLogForFirestore(log, authUser.uid);
+        await setDoc(ref, {
+          ...normalized,
           serverCreatedAt: serverTimestamp(),
         });
-        await setDoc(ref, payload);
+        syncedServerIdsRef.current.logs.add(log.id);
+        trackSparkOps({ writes: 1 });
       } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, path);
+        recordSyncError(error, OperationType.CREATE, path);
       }
     },
-    [authUser]
+    [authUser, recordSyncError, trackSparkOps]
   );
 
   const uploadStateToCloud = useCallback(
-    async (user: User, sourceState: AppWorkspaceState) => {
-      setCloudSyncStatus('syncing');
+    async (user: User, sourceState: AppWorkspaceState, options?: { skipUnchanged?: boolean }) => {
+      const skipUnchanged = options?.skipUnchanged !== false;
+      setIsSyncingCloud(true);
       try {
         const userRef = doc(db, 'users', user.uid);
-        await setDoc(
-          userRef,
-          {
-            uid: user.uid,
-            email: user.email || 'duc.bm@hus.edu.vn',
-            displayName: sourceState.settings.displayName || user.displayName || 'Bùi Minh Đức',
-            defaultYear:
-              typeof sourceState.settings.defaultYear === 'number'
-                ? sourceState.settings.defaultYear
-                : deleteField(),
-            defaultReminderDays: sourceState.settings.defaultReminderDays,
-            defaultPriority: sourceState.settings.defaultPriority,
-            density: sourceState.settings.density,
-            defaultTaskView: sourceState.settings.defaultTaskView,
-            browserNotifications: sourceState.settings.browserNotifications,
-            serverCreatedAt: serverTimestamp(),
-            serverUpdatedAt: serverTimestamp(),
-          },
-          { merge: true }
+        const userSnap = await getDoc(userRef);
+        trackSparkOps({ reads: 1 });
+        const userExists = userSnap.exists();
+        syncedServerIdsRef.current.userProfile = userExists;
+        const existingProfileData = userExists ? (userSnap.data() as Record<string, unknown>) : {};
+        const hadDefaultYear = Object.prototype.hasOwnProperty.call(
+          existingProfileData,
+          'defaultYear'
         );
+
+        const profilePayload = normalizeUserProfileForFirestore(user, sourceState.settings);
+        if (userExists && sourceState.settings.defaultYear === null && hadDefaultYear) {
+          profilePayload.defaultYear = deleteField();
+        }
+        profilePayload.serverUpdatedAt = serverTimestamp();
+        if (!userExists || !existingProfileData.serverCreatedAt) {
+          profilePayload.serverCreatedAt = serverTimestamp();
+        }
+        await setDoc(userRef, profilePayload, { merge: true });
+        syncedServerIdsRef.current.userProfile = true;
+        trackSparkOps({ writes: 1 });
 
         const [
           yearsSnap,
@@ -742,6 +1292,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           tasksSnap,
           templatesSnap,
           remindersSnap,
+          inspectionRemindersSnap,
           logsSnap,
           countersSnap,
         ] = await Promise.all([
@@ -750,16 +1301,41 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           getDocs(query(collection(db, 'users', user.uid, 'tasks'), where('ownerId', '==', user.uid))),
           getDocs(query(collection(db, 'users', user.uid, 'templates'), where('ownerId', '==', user.uid))),
           getDocs(query(collection(db, 'users', user.uid, 'examReminders'), where('ownerId', '==', user.uid))),
+          getDocs(query(collection(db, 'users', user.uid, 'inspectionReminders'), where('ownerId', '==', user.uid))),
           getDocs(query(collection(db, 'users', user.uid, 'activityLogs'), where('ownerId', '==', user.uid))),
           getDocs(query(collection(db, 'users', user.uid, 'taskCounters'), where('ownerId', '==', user.uid))),
         ]);
+        trackSparkOps({
+          reads:
+            yearsSnap.size +
+            domainsSnap.size +
+            tasksSnap.size +
+            templatesSnap.size +
+            remindersSnap.size +
+            inspectionRemindersSnap.size +
+            logsSnap.size +
+            countersSnap.size,
+        });
 
-        const existingYearIds = new Set(yearsSnap.docs.map((d) => d.id));
-        const existingDomainIds = new Set(domainsSnap.docs.map((d) => d.id));
-        const existingTaskIds = new Set(tasksSnap.docs.map((d) => d.id));
-        const existingTemplateIds = new Set(templatesSnap.docs.map((d) => d.id));
-        const existingReminderIds = new Set(remindersSnap.docs.map((d) => d.id));
+        const cloudYears = yearsSnap.docs.map((d) => d.data() as ManagedYear);
+        const cloudDomains = domainsSnap.docs.map((d) => d.data() as WorkDomain);
+        const cloudTasks = tasksSnap.docs.map((d) => d.data() as WorkTask);
+        const cloudTemplates = templatesSnap.docs.map((d) => d.data() as WorkTemplate);
+        const cloudReminders = remindersSnap.docs.map((d) => d.data() as ExamReminder);
+        const cloudInspectionReminders = inspectionRemindersSnap.docs.map(
+          (d) => d.data() as InspectionReminder
+        );
+
+        const cloudYearsMap = new Map(cloudYears.map((y) => [y.id, y]));
+        const cloudDomainsMap = new Map(cloudDomains.map((d) => [d.id, d]));
+        const cloudTasksMap = new Map(cloudTasks.map((t) => [t.id, t]));
+        const cloudTemplatesMap = new Map(cloudTemplates.map((t) => [t.id, t]));
+        const cloudRemindersMap = new Map(cloudReminders.map((r) => [r.id, r]));
+        const cloudInspectionRemindersMap = new Map(
+          cloudInspectionReminders.map((r) => [r.id, r])
+        );
         const existingLogIds = new Set(logsSnap.docs.map((d) => d.id));
+
         const serverCounters: Record<string, number> = {};
         const existingCounterIds = new Set<string>();
         countersSnap.docs.forEach((d) => {
@@ -769,276 +1345,746 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           serverCounters[yKey] = Math.max(serverCounters[yKey] ?? 0, Number(data.lastSequence || 0));
         });
 
+        const cloudHasRealData = cloudDomains.length > 0 || cloudTasks.length > 0;
+        const yearRec = reconcileCollections({
+          localItems: sourceState.managedYears,
+          cloudItems: cloudYears,
+          entityType: 'year',
+          cloudHasRealData,
+          untouchedSeedMap: untouchedSeedMaps.years,
+          knownCloudUpdatedAtMap: knownCloudUpdatedAtRef.current.years,
+        });
+        const domRec = reconcileCollections({
+          localItems: sourceState.domains,
+          cloudItems: cloudDomains,
+          entityType: 'domain',
+          cloudHasRealData,
+          untouchedSeedMap: untouchedSeedMaps.domains,
+          knownCloudUpdatedAtMap: knownCloudUpdatedAtRef.current.domains,
+        });
+        const taskRec = reconcileCollections({
+          localItems: sourceState.tasks,
+          cloudItems: cloudTasks,
+          entityType: 'task',
+          cloudHasRealData,
+          untouchedSeedMap: untouchedSeedMaps.tasks,
+          knownCloudUpdatedAtMap: knownCloudUpdatedAtRef.current.tasks,
+        });
+        const tplRec = reconcileCollections({
+          localItems: sourceState.templates || [],
+          cloudItems: cloudTemplates,
+          entityType: 'template',
+          cloudHasRealData,
+          untouchedSeedMap: untouchedSeedMaps.templates,
+          knownCloudUpdatedAtMap: knownCloudUpdatedAtRef.current.templates,
+        });
+        const remRec = reconcileCollections({
+          localItems: sourceState.examReminders,
+          cloudItems: cloudReminders,
+          entityType: 'reminder',
+          cloudHasRealData,
+          untouchedSeedMap: untouchedSeedMaps.reminders,
+          knownCloudUpdatedAtMap: knownCloudUpdatedAtRef.current.reminders,
+        });
+        const inspRec = reconcileCollections({
+          localItems: sourceState.inspectionReminders || [],
+          cloudItems: cloudInspectionReminders,
+          entityType: 'inspectionReminder',
+          cloudHasRealData,
+          untouchedSeedMap: untouchedSeedMaps.inspectionReminders,
+          knownCloudUpdatedAtMap: knownCloudUpdatedAtRef.current.inspectionReminders,
+        });
+
+        const allConflicts = [
+          ...yearRec.conflicts,
+          ...domRec.conflicts,
+          ...taskRec.conflicts,
+          ...tplRec.conflicts,
+          ...remRec.conflicts,
+          ...inspRec.conflicts,
+        ];
+        if (allConflicts.length > 0) {
+          setSyncConflicts((prev) => [...allConflicts, ...prev].slice(0, 20));
+        }
+
         const mergedCounters = reconcileTaskCounters(
-          { ...serverCounters, ...(sourceState.taskCounters || {}) },
-          sourceState.tasks,
-          sourceState.managedYears
+          undefined,
+          taskRec.merged,
+          yearRec.merged
         );
 
-        const ops: Array<{
+        const baseOps: Array<{
+          ref: ReturnType<typeof doc>;
+          payload: Record<string, unknown>;
+          merge: boolean;
+        }> = [];
+        const dependentOps: Array<{
           ref: ReturnType<typeof doc>;
           payload: Record<string, unknown>;
           merge: boolean;
         }> = [];
 
-        for (const y of sourceState.managedYears) {
-          const isNew = !existingYearIds.has(y.id);
-          ops.push({
-            ref: doc(db, 'users', user.uid, 'years', y.id),
-            payload: sanitizeForFirestore({
-              ...y,
-              ownerId: user.uid,
-              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-              serverUpdatedAt: serverTimestamp(),
-            }),
-            merge: !isNew,
-          });
+        const yearsToUpload = cloudHasRealData ? yearRec.toUpload : sourceState.managedYears;
+        const rawDomainsToUpload = cloudHasRealData ? domRec.toUpload : sourceState.domains;
+        const tasksToUpload = cloudHasRealData ? taskRec.toUpload : sourceState.tasks;
+        const templatesToUpload = cloudHasRealData ? tplRec.toUpload : sourceState.templates || [];
+        const remindersToUpload = cloudHasRealData ? remRec.toUpload : sourceState.examReminders;
+        const inspectionRemindersToUpload = cloudHasRealData
+          ? inspRec.toUpload
+          : sourceState.inspectionReminders || [];
+
+        // Ensure every domain referenced by tasks/templates (or core domains when Cloud has none) is present
+        const queuedDomainIds = new Set(rawDomainsToUpload.map((d) => d.id));
+        const domainsToUpload = [...rawDomainsToUpload];
+        const neededDomainIds = new Set<string>([
+          ...tasksToUpload.map((t) => t.domainId),
+          ...templatesToUpload.map((tpl) => tpl.domainId),
+          ...(cloudDomains.length === 0 ? CORE_DOMAINS.map((d) => d.id) : []),
+        ]);
+        for (const reqDomId of neededDomainIds) {
+          if (!cloudDomainsMap.has(reqDomId) && !queuedDomainIds.has(reqDomId)) {
+            const foundDom =
+              sourceState.domains.find((d) => d.id === reqDomId) ||
+              CORE_DOMAINS.find((d) => d.id === reqDomId);
+            if (foundDom) {
+              domainsToUpload.push(foundDom);
+              queuedDomainIds.add(reqDomId);
+            }
+          }
         }
-        for (const d of sourceState.domains) {
-          const isNew = !existingDomainIds.has(d.id);
-          ops.push({
-            ref: doc(db, 'users', user.uid, 'domains', d.id),
-            payload: sanitizeForFirestore({
-              ...d,
-              ownerId: user.uid,
-              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-              serverUpdatedAt: serverTimestamp(),
-            }),
-            merge: !isNew,
-          });
-        }
-        for (const t of sourceState.tasks) {
-          const isNew = !existingTaskIds.has(t.id);
-          ops.push({
-            ref: doc(db, 'users', user.uid, 'tasks', t.id),
-            payload: sanitizeForFirestore({
-              ...t,
-              ownerId: user.uid,
-              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-              serverUpdatedAt: serverTimestamp(),
-            }),
-            merge: !isNew,
-          });
-        }
-        for (const tpl of sourceState.templates || []) {
-          const isNew = !existingTemplateIds.has(tpl.id);
-          ops.push({
-            ref: doc(db, 'users', user.uid, 'templates', tpl.id),
-            payload: sanitizeForFirestore({
-              ...tpl,
-              ownerId: user.uid,
-              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-              serverUpdatedAt: serverTimestamp(),
-            }),
-            merge: !isNew,
-          });
-        }
-        for (const r of sourceState.examReminders) {
-          const isNew = !existingReminderIds.has(r.id);
-          ops.push({
-            ref: doc(db, 'users', user.uid, 'examReminders', r.id),
-            payload: sanitizeForFirestore({
-              ...r,
-              ownerId: user.uid,
-              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
-              serverUpdatedAt: serverTimestamp(),
-            }),
-            merge: !isNew,
-          });
-        }
+
         const nowIso = new Date().toISOString();
+
+        for (const y of yearsToUpload) {
+          const existing = cloudYearsMap.get(y.id);
+          if (skipUnchanged && existing && !hasEntityContentChanged(y, existing)) continue;
+          const isNew = !existing;
+          baseOps.push({
+            ref: doc(db, 'users', user.uid, 'years', y.id),
+            payload: {
+              ...normalizeManagedYearForFirestore(y, user.uid, nowIso),
+              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            merge: !isNew,
+          });
+        }
+
+        for (const d of domainsToUpload) {
+          const existing = cloudDomainsMap.get(d.id);
+          if (skipUnchanged && existing && !hasEntityContentChanged(d, existing)) continue;
+          const isNew = !existing;
+          baseOps.push({
+            ref: doc(db, 'users', user.uid, 'domains', d.id),
+            payload: {
+              ...normalizeDomainForFirestore(d, user.uid, nowIso),
+              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            merge: !isNew,
+          });
+        }
+
+        const mergedTaskListForCounters = cloudHasRealData ? taskRec.merged : sourceState.tasks;
         for (const [yearKey, lastSequence] of Object.entries(mergedCounters)) {
           const isNew = !existingCounterIds.has(yearKey);
-          ops.push({
+          const serverSeq = serverCounters[yearKey];
+          const reusableSequences = computeGapSequencesForYear(
+            Number(yearKey),
+            mergedTaskListForCounters,
+            lastSequence
+          );
+          if (!isNew && serverSeq === lastSequence && reusableSequences.length === 0) continue;
+          const normalizedCounter = normalizeTaskCounterForFirestore(
+            {
+              id: yearKey,
+              year: Number(yearKey),
+              lastSequence,
+              reusableSequences,
+              updatedAt: nowIso,
+            },
+            user.uid,
+            nowIso
+          );
+          baseOps.push({
             ref: doc(db, 'users', user.uid, 'taskCounters', yearKey),
             payload: isNew
               ? {
-                  id: yearKey,
-                  ownerId: user.uid,
-                  year: Number(yearKey),
-                  lastSequence,
-                  updatedAt: nowIso,
+                  ...normalizedCounter,
                   serverCreatedAt: serverTimestamp(),
                   serverUpdatedAt: serverTimestamp(),
                 }
               : {
-                  lastSequence,
-                  updatedAt: nowIso,
+                  lastSequence: normalizedCounter.lastSequence,
+                  reusableSequences: normalizedCounter.reusableSequences,
+                  updatedAt: normalizedCounter.updatedAt,
                   serverUpdatedAt: serverTimestamp(),
                 },
             merge: !isNew,
           });
         }
+
+        for (const t of tasksToUpload) {
+          const existing = cloudTasksMap.get(t.id);
+          if (skipUnchanged && existing && !hasEntityContentChanged(t, existing)) continue;
+          const isNew = !existing;
+          dependentOps.push({
+            ref: doc(db, 'users', user.uid, 'tasks', t.id),
+            payload: {
+              ...normalizeTaskForFirestore(t, user.uid, nowIso),
+              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            merge: !isNew,
+          });
+        }
+
+        for (const tpl of templatesToUpload) {
+          const existing = cloudTemplatesMap.get(tpl.id);
+          if (skipUnchanged && existing && !hasEntityContentChanged(tpl, existing)) continue;
+          const isNew = !existing;
+          dependentOps.push({
+            ref: doc(db, 'users', user.uid, 'templates', tpl.id),
+            payload: {
+              ...normalizeTemplateForFirestore(tpl, user.uid, nowIso),
+              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            merge: !isNew,
+          });
+        }
+
+        for (const rem of remindersToUpload) {
+          const existing = cloudRemindersMap.get(rem.id);
+          if (skipUnchanged && existing && !hasEntityContentChanged(rem, existing)) continue;
+          const isNew = !existing;
+          dependentOps.push({
+            ref: doc(db, 'users', user.uid, 'examReminders', rem.id),
+            payload: {
+              ...normalizeExamReminderForFirestore(rem, user.uid, nowIso),
+              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            merge: !isNew,
+          });
+        }
+
+        for (const rem of inspectionRemindersToUpload) {
+          const existing = cloudInspectionRemindersMap.get(rem.id);
+          if (skipUnchanged && existing && !hasEntityContentChanged(rem, existing)) continue;
+          const isNew = !existing;
+          dependentOps.push({
+            ref: doc(db, 'users', user.uid, 'inspectionReminders', rem.id),
+            payload: {
+              ...normalizeInspectionReminderForFirestore(rem, user.uid, nowIso),
+              ...(isNew ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            merge: !isNew,
+          });
+        }
+
         for (const l of sourceState.activityLogs.slice(0, 100)) {
           if (existingLogIds.has(l.id)) continue;
-          ops.push({
+          dependentOps.push({
             ref: doc(db, 'users', user.uid, 'activityLogs', l.id),
-            payload: sanitizeForFirestore({
-              ...l,
-              ownerId: user.uid,
+            payload: {
+              ...normalizeActivityLogForFirestore(l, user.uid, nowIso),
               serverCreatedAt: serverTimestamp(),
-            }),
+            },
             merge: false,
           });
         }
 
-        const CHUNK_SIZE = 400;
-        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-          const batch = writeBatch(db);
-          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
-            if (op.merge) batch.set(op.ref, op.payload, { merge: true });
-            else batch.set(op.ref, op.payload);
+        const commitInChunks = async (
+          opsList: Array<{
+            ref: ReturnType<typeof doc>;
+            payload: Record<string, unknown>;
+            merge: boolean;
+          }>
+        ) => {
+          const CHUNK_SIZE = 400;
+          for (let i = 0; i < opsList.length; i += CHUNK_SIZE) {
+            const batchSlice = opsList.slice(i, i + CHUNK_SIZE);
+            const batch = writeBatch(db);
+            for (const op of batchSlice) {
+              if (op.merge) batch.set(op.ref, op.payload, { merge: true });
+              else batch.set(op.ref, op.payload);
+            }
+            await batch.commit();
+            trackSparkOps({ writes: batchSlice.length });
           }
-          await batch.commit();
-        }
-        setCloudSyncStatus('synced');
+        };
+
+        // Commit base entities (years, domains, counters) strictly before dependent tasks/templates
+        await commitInChunks(baseOps);
+        await commitInChunks(dependentOps);
+
+        domainsToUpload.forEach((d) => syncedServerIdsRef.current.domains.add(d.id));
+        yearsToUpload.forEach((y) => syncedServerIdsRef.current.years.add(y.id));
+        tasksToUpload.forEach((t) => syncedServerIdsRef.current.tasks.add(t.id));
+        templatesToUpload.forEach((tpl) => syncedServerIdsRef.current.templates.add(tpl.id));
+        remindersToUpload.forEach((rem) => syncedServerIdsRef.current.reminders.add(rem.id));
+        inspectionRemindersToUpload.forEach((rem) =>
+          syncedServerIdsRef.current.inspectionReminders.add(rem.id)
+        );
+
+        setLastSyncError(null);
       } catch (err) {
-        setCloudSyncStatus('error');
-        handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+        recordSyncError(err, OperationType.WRITE, `users/${user.uid}`, true);
+        throw err;
+      } finally {
+        setIsSyncingCloud(false);
       }
     },
-    []
+    [recordSyncError, trackSparkOps, untouchedSeedMaps]
   );
 
-  // Attach Firestore real-time listeners when authenticated
+  // Attach Firestore real-time listeners when authenticated (with persistentLocalCache & conflict-safe merge)
   useEffect(() => {
     if (!authUser) return;
     let active = true;
     let unsubs: Array<() => void> = [];
+    const preLoginLocalState = stateRef.current;
+    let didReconcileLocalAfterCloudLoad = false;
+    const initialCloudLoaded = {
+      years: false,
+      domains: false,
+      tasks: false,
+      templates: false,
+      reminders: false,
+      inspectionReminders: false,
+    };
+    const latestCloudData = {
+      years: [] as ManagedYear[],
+      domains: [] as WorkDomain[],
+      tasks: [] as WorkTask[],
+      templates: [] as WorkTemplate[],
+      reminders: [] as ExamReminder[],
+      inspectionReminders: [] as InspectionReminder[],
+    };
+
+    const tryReconcileLocalWithCloudOnce = async () => {
+      if (didReconcileLocalAfterCloudLoad) return;
+      if (
+        !initialCloudLoaded.years ||
+        !initialCloudLoaded.domains ||
+        !initialCloudLoaded.tasks ||
+        !initialCloudLoaded.templates ||
+        !initialCloudLoaded.reminders ||
+        !initialCloudLoaded.inspectionReminders
+      ) {
+        return;
+      }
+      didReconcileLocalAfterCloudLoad = true;
+      const cloudHasRealData =
+        latestCloudData.domains.length > 0 || latestCloudData.tasks.length > 0;
+      if (!cloudHasRealData) {
+        // Cloud subcollections are empty (e.g. partial previous init where only profile existed): upload local state safely
+        if (active) {
+          await uploadStateToCloud(authUser, preLoginLocalState, { skipUnchanged: false }).catch(
+            () => {}
+          );
+        }
+        return;
+      }
+
+      const yearRec = reconcileCollections({
+        localItems: preLoginLocalState.managedYears,
+        cloudItems: latestCloudData.years,
+        entityType: 'year',
+        cloudHasRealData: true,
+        untouchedSeedMap: untouchedSeedMaps.years,
+      });
+      const domRec = reconcileCollections({
+        localItems: preLoginLocalState.domains,
+        cloudItems: latestCloudData.domains,
+        entityType: 'domain',
+        cloudHasRealData: true,
+        untouchedSeedMap: untouchedSeedMaps.domains,
+      });
+      const taskRec = reconcileCollections({
+        localItems: preLoginLocalState.tasks,
+        cloudItems: latestCloudData.tasks,
+        entityType: 'task',
+        cloudHasRealData: true,
+        untouchedSeedMap: untouchedSeedMaps.tasks,
+      });
+      const tplRec = reconcileCollections({
+        localItems: preLoginLocalState.templates || [],
+        cloudItems: latestCloudData.templates,
+        entityType: 'template',
+        cloudHasRealData: true,
+        untouchedSeedMap: untouchedSeedMaps.templates,
+      });
+      const remRec = reconcileCollections({
+        localItems: preLoginLocalState.examReminders,
+        cloudItems: latestCloudData.reminders,
+        entityType: 'reminder',
+        cloudHasRealData: true,
+        untouchedSeedMap: untouchedSeedMaps.reminders,
+      });
+      const inspRec = reconcileCollections({
+        localItems: preLoginLocalState.inspectionReminders || [],
+        cloudItems: latestCloudData.inspectionReminders,
+        entityType: 'inspectionReminder',
+        cloudHasRealData: true,
+        untouchedSeedMap: untouchedSeedMaps.inspectionReminders,
+      });
+
+      const nowIso = new Date().toISOString();
+      const cloudDomainIdSet = new Set(latestCloudData.domains.map((d) => d.id));
+      const queuedDomainIdSet = new Set(domRec.toUpload.map((d) => d.id));
+      const extraDomainsToEnsure: WorkDomain[] = [];
+      for (const reqDomId of new Set([
+        ...taskRec.toUpload.map((t) => t.domainId),
+        ...tplRec.toUpload.map((tpl) => tpl.domainId),
+        ...CORE_DOMAINS.map((d) => d.id),
+      ])) {
+        if (!cloudDomainIdSet.has(reqDomId) && !queuedDomainIdSet.has(reqDomId)) {
+          const dom =
+            preLoginLocalState.domains.find((d) => d.id === reqDomId) ||
+            CORE_DOMAINS.find((d) => d.id === reqDomId);
+          if (dom) {
+            extraDomainsToEnsure.push(dom);
+            queuedDomainIdSet.add(reqDomId);
+          }
+        }
+      }
+
+      const baseUploads: Array<{
+        ref: ReturnType<typeof doc>;
+        payload: Record<string, unknown>;
+        exists: boolean;
+      }> = [
+        ...yearRec.toUpload.map((item) => {
+          const exists = latestCloudData.years.some((x) => x.id === item.id);
+          return {
+            ref: doc(db, 'users', authUser.uid, 'years', item.id),
+            payload: {
+              ...normalizeManagedYearForFirestore(item, authUser.uid, nowIso),
+              ...(!exists ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            exists,
+          };
+        }),
+        ...[...domRec.toUpload, ...extraDomainsToEnsure].map((item) => {
+          const exists = latestCloudData.domains.some((x) => x.id === item.id);
+          return {
+            ref: doc(db, 'users', authUser.uid, 'domains', item.id),
+            payload: {
+              ...normalizeDomainForFirestore(item, authUser.uid, nowIso),
+              ...(!exists ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            exists,
+          };
+        }),
+      ];
+
+      const dependentUploads: Array<{
+        ref: ReturnType<typeof doc>;
+        payload: Record<string, unknown>;
+        exists: boolean;
+      }> = [
+        ...taskRec.toUpload.map((item) => {
+          const exists = latestCloudData.tasks.some((x) => x.id === item.id);
+          return {
+            ref: doc(db, 'users', authUser.uid, 'tasks', item.id),
+            payload: {
+              ...normalizeTaskForFirestore(item, authUser.uid, nowIso),
+              ...(!exists ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            exists,
+          };
+        }),
+        ...tplRec.toUpload.map((item) => {
+          const exists = latestCloudData.templates.some((x) => x.id === item.id);
+          return {
+            ref: doc(db, 'users', authUser.uid, 'templates', item.id),
+            payload: {
+              ...normalizeTemplateForFirestore(item, authUser.uid, nowIso),
+              ...(!exists ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            exists,
+          };
+        }),
+        ...remRec.toUpload.map((item) => {
+          const exists = latestCloudData.reminders.some((x) => x.id === item.id);
+          return {
+            ref: doc(db, 'users', authUser.uid, 'examReminders', item.id),
+            payload: {
+              ...normalizeExamReminderForFirestore(item, authUser.uid, nowIso),
+              ...(!exists ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            exists,
+          };
+        }),
+        ...inspRec.toUpload.map((item) => {
+          const exists = latestCloudData.inspectionReminders.some((x) => x.id === item.id);
+          return {
+            ref: doc(db, 'users', authUser.uid, 'inspectionReminders', item.id),
+            payload: {
+              ...normalizeInspectionReminderForFirestore(item, authUser.uid, nowIso),
+              ...(!exists ? { serverCreatedAt: serverTimestamp() } : {}),
+              serverUpdatedAt: serverTimestamp(),
+            },
+            exists,
+          };
+        }),
+      ];
+
+      const conflicts = [
+        ...yearRec.conflicts,
+        ...domRec.conflicts,
+        ...taskRec.conflicts,
+        ...tplRec.conflicts,
+        ...remRec.conflicts,
+        ...inspRec.conflicts,
+      ];
+      if (conflicts.length > 0) {
+        setSyncConflicts((prev) => [...conflicts, ...prev].slice(0, 20));
+      }
+
+      const totalUploads = baseUploads.length + dependentUploads.length;
+      if (totalUploads > 0 && active) {
+        try {
+          const CHUNK_SIZE = 400;
+          for (const group of [baseUploads, dependentUploads]) {
+            for (let i = 0; i < group.length; i += CHUNK_SIZE) {
+              const slice = group.slice(i, i + CHUNK_SIZE);
+              const batch = writeBatch(db);
+              for (const entry of slice) {
+                batch.set(entry.ref, entry.payload, { merge: entry.exists });
+              }
+              await batch.commit();
+              trackSparkOps({ writes: slice.length });
+            }
+          }
+          if (taskRec.toUpload.length + remRec.toUpload.length + inspRec.toUpload.length > 0) {
+            pushToast(
+              'info',
+              `Đã hợp nhất an toàn ${totalUploads} thay đổi cục bộ lên Cloud Firestore mà không ghi đè dữ liệu mới hơn.`
+            );
+          }
+        } catch (err) {
+          recordSyncError(err, OperationType.WRITE, `users/${authUser.uid}`);
+        }
+      }
+    };
 
     const setupSync = async () => {
-      setCloudSyncStatus('syncing');
+      setIsSyncingCloud(true);
       try {
-        const domainsQ = query(
-          collection(db, 'users', authUser.uid, 'domains'),
-          where('ownerId', '==', authUser.uid)
-        );
+        // Preserve local workspace snapshot before cloud merge so local work is never lost
+        try {
+          localStorage.setItem(
+            PRE_SYNC_BACKUP_KEY,
+            JSON.stringify({
+              savedAt: new Date().toISOString(),
+              uid: authUser.uid,
+              data: preLoginLocalState,
+            })
+          );
+          setHasPreSyncBackup(true);
+        } catch {
+          // ignore storage quota errors
+        }
+
+        const userRef = doc(db, 'users', authUser.uid);
+        const domainsCol = collection(db, 'users', authUser.uid, 'domains');
         const yearsQ = query(
           collection(db, 'users', authUser.uid, 'years'),
           where('ownerId', '==', authUser.uid)
         );
-        const templatesQ = query(
-          collection(db, 'users', authUser.uid, 'templates'),
+        const domainsQ = query(domainsCol, where('ownerId', '==', authUser.uid));
+        const tasksQ = query(
+          collection(db, 'users', authUser.uid, 'tasks'),
           where('ownerId', '==', authUser.uid)
         );
         const countersQ = query(
           collection(db, 'users', authUser.uid, 'taskCounters'),
           where('ownerId', '==', authUser.uid)
         );
-        const [existingDomains, existingYears, existingTemplates, existingCounters] = await Promise.all([
-          getDocs(domainsQ),
-          getDocs(yearsQ),
-          getDocs(templatesQ),
-          getDocs(countersQ),
-        ]);
-        if (existingDomains.empty) {
-          await uploadStateToCloud(authUser, stateRef.current);
-        } else {
-          if (existingYears.empty) {
-            const batch = writeBatch(db);
-            for (const y of stateRef.current.managedYears) {
-              batch.set(
-                doc(db, 'users', authUser.uid, 'years', y.id),
-                sanitizeForFirestore({
-                  ...y,
-                  ownerId: authUser.uid,
-                  serverCreatedAt: serverTimestamp(),
-                  serverUpdatedAt: serverTimestamp(),
-                })
-              );
-            }
-            await batch.commit();
-          }
-          if (existingTemplates.empty && stateRef.current.templates.length > 0) {
-            const batch = writeBatch(db);
-            for (const tpl of stateRef.current.templates) {
-              batch.set(
-                doc(db, 'users', authUser.uid, 'templates', tpl.id),
-                sanitizeForFirestore({
-                  ...tpl,
-                  ownerId: authUser.uid,
-                  serverCreatedAt: serverTimestamp(),
-                  serverUpdatedAt: serverTimestamp(),
-                })
-              );
-            }
-            await batch.commit();
-          }
-          if (existingCounters.empty) {
-            const initialCounters = reconcileTaskCounters(
-              stateRef.current.taskCounters,
-              stateRef.current.tasks,
-              stateRef.current.managedYears
-            );
-            const batch = writeBatch(db);
-            const nowIso = new Date().toISOString();
-            for (const [yrKey, lastSequence] of Object.entries(initialCounters)) {
-              batch.set(doc(db, 'users', authUser.uid, 'taskCounters', yrKey), {
-                id: yrKey,
-                ownerId: authUser.uid,
-                year: Number(yrKey),
-                lastSequence,
-                updatedAt: nowIso,
-                serverCreatedAt: serverTimestamp(),
-                serverUpdatedAt: serverTimestamp(),
-              });
-            }
-            await batch.commit();
-          }
+        const templatesQ = query(
+          collection(db, 'users', authUser.uid, 'templates'),
+          where('ownerId', '==', authUser.uid)
+        );
+        const remindersQ = query(
+          collection(db, 'users', authUser.uid, 'examReminders'),
+          where('ownerId', '==', authUser.uid)
+        );
+        const inspectionRemindersQ = query(
+          collection(db, 'users', authUser.uid, 'inspectionReminders'),
+          where('ownerId', '==', authUser.uid)
+        );
+        const logsQ = query(
+          collection(db, 'users', authUser.uid, 'activityLogs'),
+          where('ownerId', '==', authUser.uid)
+        );
+
+        // Single-doc + domain probe check to ensure initial/partial accounts upload core domains
+        const userSnap = await getDoc(userRef);
+        trackSparkOps({ reads: 1 });
+        syncedServerIdsRef.current.userProfile = userSnap.exists();
+
+        const probeDomains = await getDocs(query(domainsQ, limit(1)));
+        trackSparkOps({ reads: Math.max(1, probeDomains.size) });
+        if (!userSnap.exists() || probeDomains.empty) {
+          await uploadStateToCloud(authUser, stateRef.current, { skipUnchanged: false });
         }
 
         if (!active) return;
 
+        const uProfile = onSnapshot(
+          userRef,
+          { includeMetadataChanges: true },
+          (snap) => {
+            updateGroupPendingState('profile', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: 1 });
+            }
+            if (!snap.exists()) return;
+            if (!snap.metadata.hasPendingWrites) {
+              syncedServerIdsRef.current.userProfile = true;
+            }
+            const raw = snap.data() as Partial<UserSettings> & { defaultYear?: number | null };
+            const cloudDefaultYear = Object.prototype.hasOwnProperty.call(raw, 'defaultYear')
+              ? parseStoredDefaultYear({ defaultYear: raw.defaultYear })
+              : null;
+
+            setState((prev) => {
+              const nextSettings: UserSettings = {
+                ...prev.settings,
+                ...(raw.displayName ? { displayName: raw.displayName } : {}),
+                defaultYear: cloudDefaultYear,
+                ...(raw.defaultReminderDays ? { defaultReminderDays: raw.defaultReminderDays } : {}),
+                ...(raw.defaultPriority ? { defaultPriority: raw.defaultPriority } : {}),
+                ...(raw.density ? { density: raw.density } : {}),
+                ...(raw.defaultTaskView ? { defaultTaskView: raw.defaultTaskView } : {}),
+                ...(typeof raw.browserNotifications === 'boolean'
+                  ? { browserNotifications: raw.browserNotifications }
+                  : {}),
+              };
+              if (!hasEntityContentChanged(prev.settings, nextSettings)) {
+                return prev;
+              }
+              return { ...prev, settings: nextSettings };
+            });
+
+            if (!snap.metadata.hasPendingWrites) {
+              setSelectedYear((curYear) =>
+                curYear === 'ALL'
+                  ? 'ALL'
+                  : resolveActiveDefaultYear(cloudDefaultYear, stateRef.current.managedYears)
+              );
+            }
+          },
+          (err) => recordSyncError(err, OperationType.GET, `users/${authUser.uid}`)
+        );
+
         const uYears = onSnapshot(
           yearsQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('years', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const list = snap.docs.map((d) => d.data() as ManagedYear);
+            syncedServerIdsRef.current.years = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
+            syncedDocsSnapshotRef.current.years = new Map(list.map((y) => [y.id, y]));
+            knownCloudUpdatedAtRef.current.years = new Map(list.map((y) => [y.id, y.updatedAt]));
+            latestCloudData.years = list;
+            initialCloudLoaded.years = true;
             if (list.length > 0) {
               setState((prev) => ({
                 ...prev,
                 managedYears: sortManagedYearsNewestFirst(list),
               }));
             }
+            tryReconcileLocalWithCloudOnce().catch(() => {});
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/years`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/years`)
         );
 
         const uDomains = onSnapshot(
-          query(collection(db, 'users', authUser.uid, 'domains'), where('ownerId', '==', authUser.uid)),
+          domainsQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('domains', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const list = snap.docs
               .map((d) => d.data() as WorkDomain)
               .sort((a, b) => a.order - b.order);
+            syncedServerIdsRef.current.domains = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
+            syncedDocsSnapshotRef.current.domains = new Map(list.map((d) => [d.id, d]));
+            knownCloudUpdatedAtRef.current.domains = new Map(list.map((d) => [d.id, d.updatedAt]));
+            latestCloudData.domains = list;
+            initialCloudLoaded.domains = true;
             if (list.length > 0) {
               setState((prev) => ({ ...prev, domains: list }));
             }
-            setCloudSyncStatus('synced');
+            setIsSyncingCloud(false);
+            tryReconcileLocalWithCloudOnce().catch(() => {});
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/domains`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/domains`)
         );
 
         const uTasks = onSnapshot(
-          query(collection(db, 'users', authUser.uid, 'tasks'), where('ownerId', '==', authUser.uid)),
+          tasksQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('tasks', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const list = snap.docs.map((d) => {
               const raw = d.data() as WorkTask;
               return { ...raw, managementYear: getTaskManagementYear(raw) };
             });
+            syncedServerIdsRef.current.tasks = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
+            syncedDocsSnapshotRef.current.tasks = new Map(list.map((t) => [t.id, t]));
+            knownCloudUpdatedAtRef.current.tasks = new Map(list.map((t) => [t.id, t.updatedAt]));
+            latestCloudData.tasks = list;
+            initialCloudLoaded.tasks = true;
             setState((prev) => ({
               ...prev,
               tasks: list,
               taskCounters: reconcileTaskCounters(prev.taskCounters, list, prev.managedYears),
             }));
-            setCloudSyncStatus('synced');
+            setIsSyncingCloud(false);
+            tryReconcileLocalWithCloudOnce().catch(() => {});
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/tasks`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/tasks`)
         );
 
         const uCounters = onSnapshot(
           countersQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('counters', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const serverCounters: Record<string, number> = {};
+            const ids = new Set<string>();
             snap.docs.forEach((d) => {
+              if (!d.metadata.hasPendingWrites) {
+                ids.add(d.id);
+              }
               const data = d.data() as { year?: number; lastSequence?: number };
               const yrKey = String(data.year ?? d.id);
               serverCounters[yrKey] = Math.max(
@@ -1046,6 +2092,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 Number(data.lastSequence || 0)
               );
             });
+            syncedServerIdsRef.current.counters = ids;
             setState((prev) => ({
               ...prev,
               taskCounters: reconcileTaskCounters(
@@ -1055,26 +2102,44 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ),
             }));
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/taskCounters`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/taskCounters`)
         );
 
         const uTemplates = onSnapshot(
           templatesQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('templates', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const list = snap.docs
               .map((d) => d.data() as WorkTemplate)
               .sort((a, b) => {
                 if (a.isFrequent !== b.isFrequent) return a.isFrequent ? -1 : 1;
                 return b.updatedAt.localeCompare(a.updatedAt);
               });
+            syncedServerIdsRef.current.templates = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
+            syncedDocsSnapshotRef.current.templates = new Map(list.map((t) => [t.id, t]));
+            knownCloudUpdatedAtRef.current.templates = new Map(list.map((t) => [t.id, t.updatedAt]));
+            latestCloudData.templates = list;
+            initialCloudLoaded.templates = true;
             setState((prev) => ({ ...prev, templates: list }));
+            tryReconcileLocalWithCloudOnce().catch(() => {});
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/templates`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/templates`)
         );
 
         const uReminders = onSnapshot(
-          query(collection(db, 'users', authUser.uid, 'examReminders'), where('ownerId', '==', authUser.uid)),
+          remindersQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('reminders', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const list = snap.docs.map((d) => {
               const raw = d.data() as ExamReminder;
               return {
@@ -1086,26 +2151,88 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 completed: Boolean(raw.completed),
               };
             });
+            syncedServerIdsRef.current.reminders = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
+            syncedDocsSnapshotRef.current.reminders = new Map(list.map((r) => [r.id, r]));
+            knownCloudUpdatedAtRef.current.reminders = new Map(list.map((r) => [r.id, r.updatedAt]));
+            latestCloudData.reminders = list;
+            initialCloudLoaded.reminders = true;
             setState((prev) => ({ ...prev, examReminders: list }));
+            tryReconcileLocalWithCloudOnce().catch(() => {});
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/examReminders`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/examReminders`)
+        );
+
+        const uInspectionReminders = onSnapshot(
+          inspectionRemindersQ,
+          { includeMetadataChanges: true },
+          (snap) => {
+            updateGroupPendingState('inspectionReminders', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
+            const list = snap.docs.map((d) => {
+              const raw = d.data() as InspectionReminder;
+              return {
+                ...raw,
+                content: raw.content || '',
+                endTime: raw.endTime || '',
+                inspectedUnit: raw.inspectedUnit || '',
+                participants: raw.participants || '',
+                linkedTaskId: raw.linkedTaskId || '',
+                completed: Boolean(raw.completed),
+              };
+            });
+            syncedServerIdsRef.current.inspectionReminders = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
+            syncedDocsSnapshotRef.current.inspectionReminders = new Map(list.map((r) => [r.id, r]));
+            knownCloudUpdatedAtRef.current.inspectionReminders = new Map(
+              list.map((r) => [r.id, r.updatedAt])
+            );
+            latestCloudData.inspectionReminders = list;
+            initialCloudLoaded.inspectionReminders = true;
+            setState((prev) => ({ ...prev, inspectionReminders: list }));
+            tryReconcileLocalWithCloudOnce().catch(() => {});
+          },
+          (err) =>
+            recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/inspectionReminders`)
         );
 
         const uLogs = onSnapshot(
-          query(collection(db, 'users', authUser.uid, 'activityLogs'), where('ownerId', '==', authUser.uid)),
+          logsQ,
+          { includeMetadataChanges: true },
           (snap) => {
+            updateGroupPendingState('logs', snap.metadata.hasPendingWrites);
+            if (!snap.metadata.fromCache) {
+              trackSparkOps({ reads: Math.max(1, snap.docChanges().length) });
+            }
             const list = snap.docs
               .map((d) => d.data() as ActivityLog)
               .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+            syncedServerIdsRef.current.logs = new Set(
+              snap.docs.filter((d) => !d.metadata.hasPendingWrites).map((d) => d.id)
+            );
             setState((prev) => ({ ...prev, activityLogs: list }));
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, `users/${authUser.uid}/activityLogs`)
+          (err) => recordSyncError(err, OperationType.LIST, `users/${authUser.uid}/activityLogs`)
         );
 
-        unsubs = [uYears, uDomains, uTasks, uCounters, uTemplates, uReminders, uLogs];
+        unsubs = [
+          uProfile,
+          uYears,
+          uDomains,
+          uTasks,
+          uCounters,
+          uTemplates,
+          uReminders,
+          uInspectionReminders,
+          uLogs,
+        ];
       } catch (err) {
-        console.error('Firestore setup error:', err);
-        setCloudSyncStatus('error');
+        recordSyncError(err, OperationType.GET, `users/${authUser.uid}`, true);
+        setIsSyncingCloud(false);
       }
     };
 
@@ -1115,10 +2242,19 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       active = false;
       unsubs.forEach((u) => u());
     };
-  }, [authUser, uploadStateToCloud]);
+  }, [
+    authUser,
+    pushToast,
+    recordSyncError,
+    trackSparkOps,
+    untouchedSeedMaps,
+    updateGroupPendingState,
+    uploadStateToCloud,
+  ]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
+    setLastSyncError(null);
     const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
     try {
       try {
@@ -1142,7 +2278,8 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const signOutGoogle = useCallback(async () => {
     await signOut(auth);
     setAuthError(null);
-    pushToast('info', 'Đã đăng xuất tài khoản Google. Dữ liệu tiếp tục lưu cục bộ.');
+    setLastSyncError(null);
+    pushToast('info', 'Đã đăng xuất tài khoản Google. Dữ liệu cục bộ vẫn được giữ nguyên.');
   }, [pushToast]);
 
   const syncLocalToCloud = useCallback(async () => {
@@ -1150,16 +2287,17 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast('warning', 'Vui lòng đăng nhập Google trước khi đồng bộ lên Cloud.');
       return;
     }
-    try {
-      await uploadStateToCloud(authUser, stateRef.current);
-      pushToast('success', 'Đã đồng bộ toàn bộ dữ liệu lên Cloud Firestore.');
-    } catch (err) {
-      pushToast(
-        'error',
-        `Lỗi đồng bộ Cloud Firestore: ${err instanceof Error ? err.message : 'Không xác định'}`
-      );
+    if (!isOnline) {
+      pushToast('warning', 'Hiện đang mất kết nối Internet. Hệ thống sẽ tự động đồng bộ khi có mạng.');
+      return;
     }
-  }, [authUser, pushToast, uploadStateToCloud]);
+    try {
+      await uploadStateToCloud(authUser, stateRef.current, { skipUnchanged: true });
+      pushToast('success', 'Đã kiểm tra và đồng bộ dữ liệu lên Cloud Firestore.');
+    } catch {
+      // Error already classified & surfaced via recordSyncError
+    }
+  }, [authUser, isOnline, pushToast, uploadStateToCloud]);
 
   // Helper to append immutable ActivityLog
   const makeLog = useCallback(
@@ -1239,6 +2377,68 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [nowTick, state.examReminders, state.settings.browserNotifications, authUser, makeLog, syncReminderDoc, syncLogDoc]);
 
+  // Automatic 24h inspection reminder trigger (deduplicated via notifiedKey)
+  useEffect(() => {
+    const updates: InspectionReminder[] = [];
+    const newLogs: ActivityLog[] = [];
+
+    for (const rem of state.inspectionReminders || []) {
+      const ev = evaluateInspectionReminder(rem, nowTick);
+      if (ev.shouldTrigger24hNotification) {
+        const updatedRem: InspectionReminder = {
+          ...rem,
+          notifiedKey: ev.scheduleKey,
+          updatedAt: new Date().toISOString(),
+        };
+        updates.push(updatedRem);
+        newLogs.push(
+          makeLog(
+            'INSPECTION_REMINDER_NOTIFIED',
+            `Hệ thống nhắc trước 24h lịch thanh tra: ${rem.title}`,
+            `Thời gian thực hiện: ${rem.startTime} ngày ${formatDisplayDate(rem.inspectionDate)}${rem.location ? ` tại ${rem.location}` : ''}.`,
+            { domainId: 'domain-inspect' }
+          )
+        );
+        if (
+          state.settings.browserNotifications &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification(`Nhắc lịch thanh tra (còn dưới 24h)`, {
+              body: `${rem.title} — ${rem.startTime} ngày ${formatDisplayDate(rem.inspectionDate)}${rem.location ? ` · ${rem.location}` : ''}`,
+            });
+          } catch {
+            // ignore notification errors in headless contexts
+          }
+        }
+      }
+    }
+
+    if (updates.length > 0) {
+      setState((prev) => ({
+        ...prev,
+        inspectionReminders: (prev.inspectionReminders || []).map(
+          (r) => updates.find((u) => u.id === r.id) || r
+        ),
+        activityLogs: [...newLogs, ...prev.activityLogs],
+        lastUpdatedAt: new Date().toISOString(),
+      }));
+      if (authUser) {
+        updates.forEach((u) => syncInspectionReminderDoc(u).catch(() => {}));
+        newLogs.forEach((l) => syncLogDoc(l).catch(() => {}));
+      }
+    }
+  }, [
+    nowTick,
+    state.inspectionReminders,
+    state.settings.browserNotifications,
+    authUser,
+    makeLog,
+    syncInspectionReminderDoc,
+    syncLogDoc,
+  ]);
+
   const notifications = useMemo(() => {
     const readSet = new Set(state.readNotificationIds);
     return generateSystemNotifications(
@@ -1246,9 +2446,17 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       state.examReminders,
       state.settings.defaultReminderDays,
       nowTick,
-      readSet
+      readSet,
+      state.inspectionReminders || []
     );
-  }, [state.tasks, state.examReminders, state.settings.defaultReminderDays, state.readNotificationIds, nowTick]);
+  }, [
+    state.tasks,
+    state.examReminders,
+    state.inspectionReminders,
+    state.settings.defaultReminderDays,
+    state.readNotificationIds,
+    nowTick,
+  ]);
 
   const unreadNotificationCount = useMemo(
     () => notifications.filter((n) => !n.read).length,
@@ -1256,21 +2464,40 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const markNotificationRead = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      readNotificationIds: Array.from(new Set([...prev.readNotificationIds, id])),
-    }));
+    setState((prev) => {
+      if (prev.readNotificationIds.includes(id)) return prev;
+      return {
+        ...prev,
+        readNotificationIds: [...prev.readNotificationIds, id],
+      };
+    });
   }, []);
 
   const markAllNotificationsRead = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    const unseenReminders = stateRef.current.examReminders
+      .filter((r) => !r.seen)
+      .map((r) => ({ ...r, seen: true, updatedAt: nowIso }));
+    const unseenInspectionReminders = (stateRef.current.inspectionReminders || [])
+      .filter((r) => !r.seen)
+      .map((r) => ({ ...r, seen: true, updatedAt: nowIso }));
     setState((prev) => ({
       ...prev,
       readNotificationIds: Array.from(
         new Set([...prev.readNotificationIds, ...notifications.map((n) => n.id)])
       ),
-      examReminders: prev.examReminders.map((r) => ({ ...r, seen: true })),
+      examReminders: prev.examReminders.map((r) =>
+        !r.seen ? { ...r, seen: true, updatedAt: nowIso } : r
+      ),
+      inspectionReminders: (prev.inspectionReminders || []).map((r) =>
+        !r.seen ? { ...r, seen: true, updatedAt: nowIso } : r
+      ),
     }));
-  }, [notifications]);
+    if (authUser) {
+      unseenReminders.forEach((r) => syncReminderDoc(r).catch(() => {}));
+      unseenInspectionReminders.forEach((r) => syncInspectionReminderDoc(r).catch(() => {}));
+    }
+  }, [authUser, notifications, syncInspectionReminderDoc, syncReminderDoc]);
 
   const openTaskDetail = useCallback((taskId: string) => {
     setSelectedTaskId(taskId);
@@ -1286,6 +2513,14 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const closeExamReminderDetail = useCallback(() => {
     setSelectedExamReminderId(null);
+  }, []);
+
+  const openInspectionReminderDetail = useCallback((reminderId: string) => {
+    setSelectedInspectionReminderId(reminderId);
+  }, []);
+
+  const closeInspectionReminderDetail = useCallback(() => {
+    setSelectedInspectionReminderId(null);
   }, []);
 
   const ensureTaskYearUnlocked = useCallback(
@@ -1427,15 +2662,17 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSelectedYear(resolveActiveDefaultYear(stateRef.current.settings.defaultYear, remainingYears));
       }
       if (authUser) {
-        deleteDoc(doc(db, 'users', authUser.uid, 'years', id)).catch((err) =>
-          handleFirestoreError(err, OperationType.DELETE, `users/${authUser.uid}/years/${id}`)
-        );
+        deleteDoc(doc(db, 'users', authUser.uid, 'years', id))
+          .then(() => trackSparkOps({ deletes: 1 }))
+          .catch((err) =>
+            recordSyncError(err, OperationType.DELETE, `users/${authUser.uid}/years/${id}`)
+          );
         syncLogDoc(log).catch(() => {});
       }
       pushToast('success', `Đã xóa "${target.name}" khỏi danh mục năm.`);
       return { ok: true };
     },
-    [authUser, makeLog, pushToast, selectedYear, syncLogDoc]
+    [authUser, makeLog, pushToast, recordSyncError, selectedYear, syncLogDoc, trackSparkOps]
   );
 
   const setDefaultManagedYear = useCallback(
@@ -1458,22 +2695,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         if (authUser) {
           const merged = { ...stateRef.current.settings, defaultYear: null };
-          setDoc(
-            doc(db, 'users', authUser.uid),
-            {
-              uid: authUser.uid,
-              email: authUser.email || 'duc.bm@hus.edu.vn',
-              displayName: merged.displayName,
-              defaultYear: deleteField(),
-              defaultReminderDays: merged.defaultReminderDays,
-              defaultPriority: merged.defaultPriority,
-              density: merged.density,
-              defaultTaskView: merged.defaultTaskView,
-              browserNotifications: merged.browserNotifications,
-              serverUpdatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${authUser.uid}`));
+          syncUserProfileDoc(authUser, merged).catch(() => {});
           syncLogDoc(log).catch(() => {});
         }
         pushToast(
@@ -1499,27 +2721,12 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSelectedYear(year);
       if (authUser) {
         const merged = { ...stateRef.current.settings, defaultYear: year };
-        setDoc(
-          doc(db, 'users', authUser.uid),
-          {
-            uid: authUser.uid,
-            email: authUser.email || 'duc.bm@hus.edu.vn',
-            displayName: merged.displayName,
-            defaultYear: year,
-            defaultReminderDays: merged.defaultReminderDays,
-            defaultPriority: merged.defaultPriority,
-            density: merged.density,
-            defaultTaskView: merged.defaultTaskView,
-            browserNotifications: merged.browserNotifications,
-            serverUpdatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${authUser.uid}`));
+        syncUserProfileDoc(authUser, merged).catch(() => {});
         syncLogDoc(log).catch(() => {});
       }
       pushToast('success', `Đã đặt "${target.name}" làm năm mặc định và cập nhật bộ lọc toàn hệ thống.`);
     },
-    [authUser, makeLog, pushToast, selectedYear, syncLogDoc]
+    [authUser, makeLog, pushToast, selectedYear, syncLogDoc, syncUserProfileDoc]
   );
 
   const toggleYearLock = useCallback(
@@ -1751,15 +2958,17 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lastUpdatedAt: nowIso,
       }));
       if (authUser) {
-        deleteDoc(doc(db, 'users', authUser.uid, 'domains', id)).catch((err) =>
-          handleFirestoreError(err, OperationType.DELETE, `users/${authUser.uid}/domains/${id}`)
-        );
+        deleteDoc(doc(db, 'users', authUser.uid, 'domains', id))
+          .then(() => trackSparkOps({ deletes: 1 }))
+          .catch((err) =>
+            recordSyncError(err, OperationType.DELETE, `users/${authUser.uid}/domains/${id}`)
+          );
         syncLogDoc(log).catch(() => {});
       }
       pushToast('success', `Đã xóa mảng công việc "${target.name}".`);
       return { ok: true };
     },
-    [authUser, makeLog, pushToast, syncLogDoc]
+    [authUser, makeLog, pushToast, recordSyncError, syncLogDoc, trackSparkOps]
   );
 
   // Task CRUD
@@ -1875,6 +3084,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const txResult = await runTransaction(db, async (tx) => {
             const yearKey = String(targetYear);
+            const domainRef = doc(db, 'users', authUser.uid, 'domains', input.domainId);
             const counterRef = doc(db, 'users', authUser.uid, 'taskCounters', yearKey);
             const taskRef = doc(db, 'users', authUser.uid, 'tasks', taskId);
             const logRef = doc(db, 'users', authUser.uid, 'activityLogs', logId);
@@ -1882,23 +3092,22 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? doc(db, 'users', authUser.uid, 'templates', input.sourceTemplateId)
               : null;
 
+            const domainSnap = await tx.get(domainRef);
             const counterSnap = await tx.get(counterRef);
             const templateSnap = templateRef ? await tx.get(templateRef) : null;
 
-            const serverLastSeq = counterSnap.exists()
-              ? Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0)
-              : 0;
-            const localCounters = readMergedLocalStorageCounters();
-            const combinedCounters: Record<string, number> = {
-              ...localCounters,
-              [yearKey]: Math.max(serverLastSeq, localCounters[yearKey] ?? 0),
-            };
-
-            const alloc = allocateNextTaskCode(
-              targetYear,
-              combinedCounters,
-              stateRef.current.tasks
-            );
+            const counterData = counterSnap.exists()
+              ? (counterSnap.data() as { lastSequence?: number; reusableSequences?: number[] })
+              : undefined;
+            const alloc = allocateTaskCodeFromCounterState({
+              managementYear: targetYear,
+              tasks: stateRef.current.tasks,
+              serverCounter: {
+                exists: counterSnap.exists(),
+                lastSequence: Number(counterData?.lastSequence || 0),
+                reusableSequences: counterData?.reusableSequences,
+              },
+            });
             const { task, log } = buildTaskAndLog(alloc.code);
 
             let updatedTemplate: WorkTemplate | undefined;
@@ -1918,33 +3127,59 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
               };
             }
 
+            // Ensure parent domain document exists on Cloud so existsAfter(.../domains/{domainId}) always passes
+            let createdDomain = false;
+            if (!domainSnap.exists()) {
+              const localDom =
+                stateRef.current.domains.find((d) => d.id === input.domainId) ||
+                CORE_DOMAINS.find((d) => d.id === input.domainId) ||
+                CORE_DOMAINS[CORE_DOMAINS.length - 1];
+              const normalizedDomain = normalizeDomainForFirestore(
+                { ...localDom, id: input.domainId },
+                authUser.uid,
+                nowIso
+              );
+              tx.set(domainRef, {
+                ...normalizedDomain,
+                serverCreatedAt: serverTimestamp(),
+                serverUpdatedAt: serverTimestamp(),
+              });
+              createdDomain = true;
+            }
+
+            const normalizedCounter = normalizeTaskCounterForFirestore(
+              {
+                id: yearKey,
+                year: targetYear,
+                lastSequence: alloc.nextLastSeq,
+                reusableSequences: alloc.nextReusableSequences,
+                updatedAt: nowIso,
+              },
+              authUser.uid,
+              nowIso
+            );
+
             if (!counterSnap.exists()) {
               tx.set(counterRef, {
-                id: yearKey,
-                ownerId: authUser.uid,
-                year: targetYear,
-                lastSequence: alloc.seq,
-                updatedAt: nowIso,
+                ...normalizedCounter,
                 serverCreatedAt: serverTimestamp(),
                 serverUpdatedAt: serverTimestamp(),
               });
             } else {
               tx.update(counterRef, {
-                lastSequence: alloc.seq,
-                updatedAt: nowIso,
+                lastSequence: normalizedCounter.lastSequence,
+                reusableSequences: normalizedCounter.reusableSequences,
+                updatedAt: normalizedCounter.updatedAt,
                 serverUpdatedAt: serverTimestamp(),
               });
             }
 
-            tx.set(
-              taskRef,
-              sanitizeForFirestore({
-                ...task,
-                ownerId: authUser.uid,
-                serverCreatedAt: serverTimestamp(),
-                serverUpdatedAt: serverTimestamp(),
-              })
-            );
+            const normalizedTask = normalizeTaskForFirestore(task, authUser.uid, nowIso);
+            tx.set(taskRef, {
+              ...normalizedTask,
+              serverCreatedAt: serverTimestamp(),
+              serverUpdatedAt: serverTimestamp(),
+            });
 
             if (templateRef && templateSnap?.exists() && updatedTemplate) {
               tx.update(templateRef, {
@@ -1954,46 +3189,64 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
               });
             }
 
-            tx.set(
-              logRef,
-              sanitizeForFirestore({
-                ...log,
-                ownerId: authUser.uid,
-                serverCreatedAt: serverTimestamp(),
-              })
-            );
+            const normalizedLog = normalizeActivityLogForFirestore(log, authUser.uid, nowIso);
+            tx.set(logRef, {
+              ...normalizedLog,
+              serverCreatedAt: serverTimestamp(),
+            });
 
-            return { task, log, nextCounters: alloc.nextCounters, updatedTemplate };
+            return {
+              task,
+              log,
+              createdDomain,
+              nextCounters: reconcileTaskCounters(
+                undefined,
+                [txResultTaskPlaceholder(task.code), ...stateRef.current.tasks],
+                stateRef.current.managedYears
+              ),
+              updatedTemplate,
+            };
           });
 
-          setState((prev) => ({
-            ...prev,
-            tasks: prev.tasks.some((t) => t.id === txResult.task.id)
+          function txResultTaskPlaceholder(code: string) {
+            return { code };
+          }
+
+          syncedServerIdsRef.current.domains.add(txResult.task.domainId);
+          syncedServerIdsRef.current.tasks.add(txResult.task.id);
+          syncedDocsSnapshotRef.current.tasks.set(txResult.task.id, txResult.task);
+          syncedServerIdsRef.current.logs.add(txResult.log.id);
+          trackSparkOps({
+            reads: (input.sourceTemplateId ? 2 : 1) + 1,
+            writes:
+              (input.sourceTemplateId && txResult.updatedTemplate ? 4 : 3) +
+              (txResult.createdDomain ? 1 : 0),
+          });
+          setLastSyncError(null);
+
+          setState((prev) => {
+            const nextTasks = prev.tasks.some((t) => t.id === txResult.task.id)
               ? prev.tasks
-              : [txResult.task, ...prev.tasks],
-            taskCounters: reconcileTaskCounters(
-              { ...(prev.taskCounters || {}), ...txResult.nextCounters },
-              [txResult.task, ...prev.tasks],
-              prev.managedYears
-            ),
-            templates: txResult.updatedTemplate
-              ? prev.templates.map((tpl) =>
-                  tpl.id === txResult.updatedTemplate!.id ? txResult.updatedTemplate! : tpl
-                )
-              : prev.templates,
-            activityLogs: prev.activityLogs.some((l) => l.id === txResult.log.id)
-              ? prev.activityLogs
-              : [txResult.log, ...prev.activityLogs],
-            lastUpdatedAt: nowIso,
-          }));
+              : [txResult.task, ...prev.tasks];
+            return {
+              ...prev,
+              tasks: nextTasks,
+              taskCounters: reconcileTaskCounters(undefined, nextTasks, prev.managedYears),
+              templates: txResult.updatedTemplate
+                ? prev.templates.map((tpl) =>
+                    tpl.id === txResult.updatedTemplate!.id ? txResult.updatedTemplate! : tpl
+                  )
+                : prev.templates,
+              activityLogs: prev.activityLogs.some((l) => l.id === txResult.log.id)
+                ? prev.activityLogs
+                : [txResult.log, ...prev.activityLogs],
+              lastUpdatedAt: nowIso,
+            };
+          });
           pushToast('success', `Đã tạo công việc "${txResult.task.title}" (${txResult.task.code}).`);
           return txResult.task;
         } catch (error) {
-          pushToast(
-            'error',
-            `Không thể cấp mã và lưu công việc lên Cloud Firestore: ${error instanceof Error ? error.message : 'Lỗi không xác định'}`
-          );
-          handleFirestoreError(error, OperationType.WRITE, `users/${authUser.uid}/tasks/${taskId}`);
+          recordSyncError(error, OperationType.WRITE, `users/${authUser.uid}/tasks/${taskId}`, true);
           return null;
         }
       }
@@ -2031,7 +3284,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast('success', `Đã tạo công việc "${newTask.title}" (${newTask.code}).`);
       return newTask;
     },
-    [authUser, pushToast, readMergedLocalStorageCounters, selectedYear]
+    [authUser, pushToast, readMergedLocalStorageCounters, recordSyncError, selectedYear, trackSparkOps]
   );
 
   const updateTask = useCallback(
@@ -2094,7 +3347,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
               actualCompletedDate:
                 derived === 'Hoàn thành'
                   ? updates.actualCompletedDate || t.actualCompletedDate || getVietnamTodayIso(new Date())
-                  : undefined,
+                  : '',
               updatedAt: nowIso,
             };
             return updatedTask;
@@ -2117,7 +3370,9 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
             actualCompletedDate:
               nextStatus === 'Hoàn thành'
                 ? updates.actualCompletedDate || t.actualCompletedDate || getVietnamTodayIso(new Date())
-                : updates.actualCompletedDate,
+                : updates.status !== undefined
+                ? ''
+                : updates.actualCompletedDate ?? t.actualCompletedDate,
             updatedAt: nowIso,
           };
           return updatedTask;
@@ -2174,30 +3429,113 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const affectedReminders = stateRef.current.examReminders
         .filter((r) => r.linkedTaskId === taskId)
         .map((r) => ({ ...r, linkedTaskId: '', updatedAt: nowIso }));
+      const affectedInspectionReminders = (stateRef.current.inspectionReminders || [])
+        .filter((r) => r.linkedTaskId === taskId)
+        .map((r) => ({ ...r, linkedTaskId: '', updatedAt: nowIso }));
 
-      setState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.filter((t) => t.id !== taskId),
+      const remainingTasks = stateRef.current.tasks.filter((t) => t.id !== taskId);
+      const nextCounters = reconcileTaskCounters(
+        undefined,
+        remainingTasks,
+        stateRef.current.managedYears
+      );
+      const nextState: AppWorkspaceState = {
+        ...stateRef.current,
+        tasks: remainingTasks,
+        taskCounters: nextCounters,
         examReminders:
           affectedReminders.length > 0
-            ? prev.examReminders.map((r) => affectedReminders.find((u) => u.id === r.id) || r)
-            : prev.examReminders,
-        activityLogs: [log, ...prev.activityLogs],
+            ? stateRef.current.examReminders.map((r) => affectedReminders.find((u) => u.id === r.id) || r)
+            : stateRef.current.examReminders,
+        inspectionReminders:
+          affectedInspectionReminders.length > 0
+            ? (stateRef.current.inspectionReminders || []).map(
+                (r) => affectedInspectionReminders.find((u) => u.id === r.id) || r
+              )
+            : stateRef.current.inspectionReminders || [],
+        activityLogs: [log, ...stateRef.current.activityLogs],
         lastUpdatedAt: nowIso,
-      }));
+      };
+      stateRef.current = nextState;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      } catch {
+        // ignore storage quota errors
+      }
+      setState(nextState);
       if (selectedTaskId === taskId) {
         setSelectedTaskId(null);
       }
       if (authUser) {
-        deleteDoc(doc(db, 'users', authUser.uid, 'tasks', taskId)).catch((err) =>
-          handleFirestoreError(err, OperationType.DELETE, `users/${authUser.uid}/tasks/${taskId}`)
-        );
+        const parsedCode = parseTaskCode(target.code);
+        runTransaction(db, async (tx) => {
+          const taskRef = doc(db, 'users', authUser.uid, 'tasks', taskId);
+          if (!parsedCode) {
+            tx.delete(taskRef);
+            return { updatedCounter: false };
+          }
+          const yearKey = String(parsedCode.year);
+          const counterRef = doc(db, 'users', authUser.uid, 'taskCounters', yearKey);
+          const counterSnap = await tx.get(counterRef);
+          const counterData = counterSnap.exists()
+            ? (counterSnap.data() as { lastSequence?: number; reusableSequences?: number[] })
+            : undefined;
+          const upd = computeCounterAfterTaskDeletion({
+            deletedCode: target.code,
+            remainingTasks,
+            serverLastSeq: Number(counterData?.lastSequence || 0),
+            serverReusableSequences: counterData?.reusableSequences,
+          });
+          tx.delete(taskRef);
+          if (upd) {
+            const normalizedCounter = normalizeTaskCounterForFirestore(
+              {
+                id: yearKey,
+                year: upd.year,
+                lastSequence: upd.nextLastSeq,
+                reusableSequences: upd.nextReusableSequences,
+                updatedAt: nowIso,
+              },
+              authUser.uid,
+              nowIso
+            );
+            if (!counterSnap.exists()) {
+              tx.set(counterRef, {
+                ...normalizedCounter,
+                serverCreatedAt: serverTimestamp(),
+                serverUpdatedAt: serverTimestamp(),
+              });
+            } else {
+              tx.update(counterRef, {
+                lastSequence: normalizedCounter.lastSequence,
+                reusableSequences: normalizedCounter.reusableSequences,
+                updatedAt: normalizedCounter.updatedAt,
+                serverUpdatedAt: serverTimestamp(),
+              });
+            }
+            return { updatedCounter: true };
+          }
+          return { updatedCounter: false };
+        })
+          .then((res) =>
+            trackSparkOps({
+              reads: parsedCode ? 1 : 0,
+              writes: res.updatedCounter ? 1 : 0,
+              deletes: 1,
+            })
+          )
+          .catch((err) =>
+            recordSyncError(err, OperationType.DELETE, `users/${authUser.uid}/tasks/${taskId}`)
+          );
         affectedReminders.forEach((rem) => syncReminderDoc(rem).catch(() => {}));
+        affectedInspectionReminders.forEach((rem) =>
+          syncInspectionReminderDoc(rem).catch(() => {})
+        );
         syncLogDoc(log).catch(() => {});
       }
       pushToast('success', `Đã xóa công việc "${target.title}".`);
     },
-    [authUser, makeLog, pushToast, selectedTaskId, syncLogDoc, syncReminderDoc]
+    [authUser, ensureTaskYearUnlocked, makeLog, pushToast, recordSyncError, selectedTaskId, syncInspectionReminderDoc, syncLogDoc, syncReminderDoc, trackSparkOps]
   );
 
   const duplicateTask = useCallback(
@@ -2214,7 +3552,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const nowIso = new Date().toISOString();
-      const todayStr = formatIsoDateLocal(new Date());
+      const todayStr = getVietnamTodayIso();
       const clonedId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const logId = `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -2266,87 +3604,112 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const txResult = await runTransaction(db, async (tx) => {
             const yearKey = String(targetYear);
+            const domainRef = doc(db, 'users', authUser.uid, 'domains', src.domainId);
             const counterRef = doc(db, 'users', authUser.uid, 'taskCounters', yearKey);
             const taskRef = doc(db, 'users', authUser.uid, 'tasks', clonedId);
             const logRef = doc(db, 'users', authUser.uid, 'activityLogs', logId);
 
+            const domainSnap = await tx.get(domainRef);
             const counterSnap = await tx.get(counterRef);
-            const serverLastSeq = counterSnap.exists()
-              ? Number((counterSnap.data() as { lastSequence?: number }).lastSequence || 0)
-              : 0;
-            const localCounters = readMergedLocalStorageCounters();
-            const combinedCounters: Record<string, number> = {
-              ...localCounters,
-              [yearKey]: Math.max(serverLastSeq, localCounters[yearKey] ?? 0),
-            };
-            const alloc = allocateNextTaskCode(
-              targetYear,
-              combinedCounters,
-              stateRef.current.tasks
-            );
+            const counterData = counterSnap.exists()
+              ? (counterSnap.data() as { lastSequence?: number; reusableSequences?: number[] })
+              : undefined;
+            const alloc = allocateTaskCodeFromCounterState({
+              managementYear: targetYear,
+              tasks: stateRef.current.tasks,
+              serverCounter: {
+                exists: counterSnap.exists(),
+                lastSequence: Number(counterData?.lastSequence || 0),
+                reusableSequences: counterData?.reusableSequences,
+              },
+            });
             const { cloned, log } = buildCloneAndLog(alloc.code);
+
+            let createdDomain = false;
+            if (!domainSnap.exists()) {
+              const localDom =
+                stateRef.current.domains.find((d) => d.id === src.domainId) ||
+                CORE_DOMAINS.find((d) => d.id === src.domainId) ||
+                CORE_DOMAINS[CORE_DOMAINS.length - 1];
+              const normalizedDomain = normalizeDomainForFirestore(
+                { ...localDom, id: src.domainId },
+                authUser.uid,
+                nowIso
+              );
+              tx.set(domainRef, {
+                ...normalizedDomain,
+                serverCreatedAt: serverTimestamp(),
+                serverUpdatedAt: serverTimestamp(),
+              });
+              createdDomain = true;
+            }
+
+            const normalizedCounter = normalizeTaskCounterForFirestore(
+              {
+                id: yearKey,
+                year: targetYear,
+                lastSequence: alloc.nextLastSeq,
+                reusableSequences: alloc.nextReusableSequences,
+                updatedAt: nowIso,
+              },
+              authUser.uid,
+              nowIso
+            );
 
             if (!counterSnap.exists()) {
               tx.set(counterRef, {
-                id: yearKey,
-                ownerId: authUser.uid,
-                year: targetYear,
-                lastSequence: alloc.seq,
-                updatedAt: nowIso,
+                ...normalizedCounter,
                 serverCreatedAt: serverTimestamp(),
                 serverUpdatedAt: serverTimestamp(),
               });
             } else {
               tx.update(counterRef, {
-                lastSequence: alloc.seq,
-                updatedAt: nowIso,
+                lastSequence: normalizedCounter.lastSequence,
+                reusableSequences: normalizedCounter.reusableSequences,
+                updatedAt: normalizedCounter.updatedAt,
                 serverUpdatedAt: serverTimestamp(),
               });
             }
 
-            tx.set(
-              taskRef,
-              sanitizeForFirestore({
-                ...cloned,
-                ownerId: authUser.uid,
-                serverCreatedAt: serverTimestamp(),
-                serverUpdatedAt: serverTimestamp(),
-              })
-            );
-            tx.set(
-              logRef,
-              sanitizeForFirestore({
-                ...log,
-                ownerId: authUser.uid,
-                serverCreatedAt: serverTimestamp(),
-              })
-            );
-            return { cloned, log, nextCounters: alloc.nextCounters };
+            const normalizedClone = normalizeTaskForFirestore(cloned, authUser.uid, nowIso);
+            tx.set(taskRef, {
+              ...normalizedClone,
+              serverCreatedAt: serverTimestamp(),
+              serverUpdatedAt: serverTimestamp(),
+            });
+            const normalizedLog = normalizeActivityLogForFirestore(log, authUser.uid, nowIso);
+            tx.set(logRef, {
+              ...normalizedLog,
+              serverCreatedAt: serverTimestamp(),
+            });
+            return { cloned, log, createdDomain };
           });
 
-          setState((prev) => ({
-            ...prev,
-            tasks: prev.tasks.some((t) => t.id === txResult.cloned.id)
+          syncedServerIdsRef.current.domains.add(txResult.cloned.domainId);
+          syncedServerIdsRef.current.tasks.add(txResult.cloned.id);
+          syncedDocsSnapshotRef.current.tasks.set(txResult.cloned.id, txResult.cloned);
+          syncedServerIdsRef.current.logs.add(txResult.log.id);
+          trackSparkOps({ reads: 2, writes: txResult.createdDomain ? 4 : 3 });
+          setLastSyncError(null);
+
+          setState((prev) => {
+            const nextTasks = prev.tasks.some((t) => t.id === txResult.cloned.id)
               ? prev.tasks
-              : [txResult.cloned, ...prev.tasks],
-            taskCounters: reconcileTaskCounters(
-              { ...(prev.taskCounters || {}), ...txResult.nextCounters },
-              [txResult.cloned, ...prev.tasks],
-              prev.managedYears
-            ),
-            activityLogs: prev.activityLogs.some((l) => l.id === txResult.log.id)
-              ? prev.activityLogs
-              : [txResult.log, ...prev.activityLogs],
-            lastUpdatedAt: nowIso,
-          }));
+              : [txResult.cloned, ...prev.tasks];
+            return {
+              ...prev,
+              tasks: nextTasks,
+              taskCounters: reconcileTaskCounters(undefined, nextTasks, prev.managedYears),
+              activityLogs: prev.activityLogs.some((l) => l.id === txResult.log.id)
+                ? prev.activityLogs
+                : [txResult.log, ...prev.activityLogs],
+              lastUpdatedAt: nowIso,
+            };
+          });
           pushToast('success', `Đã nhân bản công việc thành [${txResult.cloned.code}].`);
           return txResult.cloned;
         } catch (error) {
-          pushToast(
-            'error',
-            `Không thể nhân bản công việc lên Cloud Firestore: ${error instanceof Error ? error.message : 'Lỗi không xác định'}`
-          );
-          handleFirestoreError(error, OperationType.WRITE, `users/${authUser.uid}/tasks/${clonedId}`);
+          recordSyncError(error, OperationType.WRITE, `users/${authUser.uid}/tasks/${clonedId}`, true);
           return null;
         }
       }
@@ -2371,7 +3734,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast('success', `Đã nhân bản công việc thành [${cloned.code}].`);
       return cloned;
     },
-    [authUser, pushToast, readMergedLocalStorageCounters]
+    [authUser, pushToast, readMergedLocalStorageCounters, recordSyncError, trackSparkOps]
   );
 
   const transferTaskDomain = useCallback(
@@ -2525,7 +3888,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...task,
         status: 'Hoàn thành',
         manualProgress: task.stages.length === 0 ? 100 : task.manualProgress,
-        actualCompletedDate: actualCompletedDate || formatIsoDateLocal(new Date()),
+        actualCompletedDate: actualCompletedDate || getVietnamTodayIso(),
         updatedAt: nowIso,
       };
       const log = makeLog(
@@ -2574,7 +3937,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         previousDueDate: task.currentDueDate,
         newDueDate: input.newDueDate,
         reason: input.reason.trim(),
-        extendedAt: input.extendedAt || formatIsoDateLocal(new Date()),
+        extendedAt: input.extendedAt || getVietnamTodayIso(),
         notes: input.notes.trim(),
         createdAt: nowIso,
       };
@@ -2652,7 +4015,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...task,
         stages: nextStages,
         status: nextStatus,
-        actualCompletedDate: nextStatus === 'Hoàn thành' ? task.actualCompletedDate : undefined,
+        actualCompletedDate: nextStatus === 'Hoàn thành' ? task.actualCompletedDate : '',
         updatedAt: nowIso,
       };
       const log = makeLog(
@@ -2708,9 +4071,9 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...updates,
           actualCompletedDate:
             nextStStatus === 'Hoàn thành'
-              ? updates.actualCompletedDate || s.actualCompletedDate || formatIsoDateLocal(new Date())
+              ? updates.actualCompletedDate || s.actualCompletedDate || getVietnamTodayIso()
               : updates.status !== undefined
-              ? undefined
+              ? ''
               : s.actualCompletedDate,
         };
       });
@@ -2723,8 +4086,8 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         status: nextTaskStatus,
         actualCompletedDate:
           nextTaskStatus === 'Hoàn thành'
-            ? task.actualCompletedDate || formatIsoDateLocal(new Date())
-            : undefined,
+            ? task.actualCompletedDate || getVietnamTodayIso()
+            : '',
         updatedAt: nowIso,
       };
 
@@ -2818,7 +4181,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         title: `${src.title} (Bản sao)`,
         status: 'Chưa thực hiện',
-        actualCompletedDate: undefined,
+        actualCompletedDate: '',
         extensions: [],
         workNotes: [],
       };
@@ -2829,7 +4192,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...task,
         stages: nextStages,
         status: nextStatus,
-        actualCompletedDate: undefined,
+        actualCompletedDate: '',
         updatedAt: nowIso,
       };
       const log = makeLog(
@@ -2922,7 +4285,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         previousDueDate: stage.currentDueDate,
         newDueDate: input.newDueDate,
         reason: input.reason.trim(),
-        extendedAt: input.extendedAt || formatIsoDateLocal(new Date()),
+        extendedAt: input.extendedAt || getVietnamTodayIso(),
         notes: input.notes.trim(),
         createdAt: nowIso,
       };
@@ -3257,15 +4620,17 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSelectedExamReminderId(null);
         }
         if (authUser) {
-          deleteDoc(doc(db, 'users', authUser.uid, 'examReminders', id)).catch((err) =>
-            handleFirestoreError(err, OperationType.DELETE, `users/${authUser.uid}/examReminders/${id}`)
-          );
+          deleteDoc(doc(db, 'users', authUser.uid, 'examReminders', id))
+            .then(() => trackSparkOps({ deletes: 1 }))
+            .catch((err) =>
+              recordSyncError(err, OperationType.DELETE, `users/${authUser.uid}/examReminders/${id}`)
+            );
           syncLogDoc(log).catch(() => {});
         }
         pushToast('success', `Đã xóa lịch thi "${existing.title}".`);
       }
     },
-    [authUser, makeLog, pushToast, selectedExamReminderId, syncLogDoc, syncReminderDoc]
+    [authUser, makeLog, pushToast, recordSyncError, selectedExamReminderId, syncLogDoc, syncReminderDoc, trackSparkOps]
   );
 
   const importExamRemindersBatch = useCallback(
@@ -3300,47 +4665,56 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           for (const rem of toCreate) {
             ops.push({
               ref: doc(db, 'users', authUser.uid, 'examReminders', rem.id),
-              payload: sanitizeForFirestore({
-                ...rem,
-                ownerId: authUser.uid,
+              payload: {
+                ...normalizeExamReminderForFirestore(rem, authUser.uid, nowIso),
                 serverCreatedAt: serverTimestamp(),
                 serverUpdatedAt: serverTimestamp(),
-              }),
+              },
               merge: false,
             });
           }
           for (const rem of toUpdate) {
             ops.push({
               ref: doc(db, 'users', authUser.uid, 'examReminders', rem.id),
-              payload: sanitizeForFirestore({
-                ...rem,
-                ownerId: authUser.uid,
+              payload: {
+                ...normalizeExamReminderForFirestore(rem, authUser.uid, nowIso),
                 serverUpdatedAt: serverTimestamp(),
-              }),
+              },
               merge: true,
             });
           }
           ops.push({
             ref: doc(db, 'users', authUser.uid, 'activityLogs', log.id),
-            payload: sanitizeForFirestore({
-              ...log,
-              ownerId: authUser.uid,
+            payload: {
+              ...normalizeActivityLogForFirestore(log, authUser.uid, nowIso),
               serverCreatedAt: serverTimestamp(),
-            }),
+            },
             merge: false,
           });
 
           const CHUNK_SIZE = 400;
           for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const batchSlice = ops.slice(i, i + CHUNK_SIZE);
             const batch = writeBatch(db);
-            for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            for (const op of batchSlice) {
               if (op.merge) batch.set(op.ref, op.payload, { merge: true });
               else batch.set(op.ref, op.payload);
             }
             await batch.commit();
+            trackSparkOps({ writes: batchSlice.length });
           }
+          toCreate.forEach((r) => {
+            syncedServerIdsRef.current.reminders.add(r.id);
+            syncedDocsSnapshotRef.current.reminders.set(r.id, r);
+          });
+          toUpdate.forEach((r) => {
+            syncedServerIdsRef.current.reminders.add(r.id);
+            syncedDocsSnapshotRef.current.reminders.set(r.id, r);
+          });
+          syncedServerIdsRef.current.logs.add(log.id);
+          setLastSyncError(null);
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${authUser.uid}/examReminders`);
+          recordSyncError(err, OperationType.WRITE, `users/${authUser.uid}/examReminders`, true);
           return {
             ok: false,
             error: 'Lỗi đồng bộ dữ liệu lên Cloud Firestore. Đã hủy lưu để đảm bảo toàn vẹn dữ liệu.',
@@ -3374,7 +4748,252 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         invalidCount,
       };
     },
-    [authUser, makeLog, pushToast]
+    [authUser, makeLog, pushToast, recordSyncError, trackSparkOps]
+  );
+
+  // Inspection Reminders
+  const createInspectionReminder = useCallback(
+    (input: {
+      title: string;
+      content: string;
+      inspectionDate: string;
+      startTime: string;
+      endTime?: string;
+      location: string;
+      inspectedUnit?: string;
+      participants?: string;
+      notes: string;
+      linkedTaskId?: string;
+    }) => {
+      const nowIso = new Date().toISOString();
+      const rem: InspectionReminder = {
+        id: `rem-inspect-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        title: input.title.trim(),
+        content: (input.content || '').trim(),
+        inspectionDate: input.inspectionDate,
+        startTime: input.startTime,
+        endTime: (input.endTime || '').trim(),
+        location: input.location.trim(),
+        inspectedUnit: (input.inspectedUnit || '').trim(),
+        participants: (input.participants || '').trim(),
+        notes: input.notes.trim(),
+        linkedTaskId: (input.linkedTaskId || '').trim(),
+        seen: false,
+        cancelled: false,
+        completed: false,
+        notifiedKey: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const timeRange = rem.endTime ? `${rem.startTime}–${rem.endTime}` : rem.startTime;
+      const log = makeLog(
+        'INSPECTION_REMINDER_CREATED',
+        `Tạo lịch thanh tra: ${rem.title}`,
+        `Thời gian: ${timeRange} ngày ${formatDisplayDate(rem.inspectionDate)}${rem.location ? ` · Địa điểm: ${rem.location}` : ''}${rem.inspectedUnit ? ` · Đơn vị/Đối tượng: ${rem.inspectedUnit}` : ''}${rem.participants ? ` · Thành phần: ${rem.participants}` : ''}. Hệ thống tự động nhắc trước 24 giờ.`,
+        { domainId: 'domain-inspect', taskId: rem.linkedTaskId || undefined }
+      );
+      setState((prev) => ({
+        ...prev,
+        inspectionReminders: [...(prev.inspectionReminders || []), rem],
+        activityLogs: [log, ...prev.activityLogs],
+        lastUpdatedAt: nowIso,
+      }));
+      syncInspectionReminderDoc(rem, true).catch(() => {});
+      syncLogDoc(log).catch(() => {});
+      pushToast('success', `Đã thiết lập lịch thanh tra "${rem.title}" (tự động nhắc trước 24h).`);
+    },
+    [makeLog, pushToast, syncInspectionReminderDoc, syncLogDoc]
+  );
+
+  const updateInspectionReminder = useCallback(
+    (
+      id: string,
+      input: {
+        title: string;
+        content: string;
+        inspectionDate: string;
+        startTime: string;
+        endTime?: string;
+        location: string;
+        inspectedUnit?: string;
+        participants?: string;
+        notes: string;
+        linkedTaskId?: string;
+      }
+    ) => {
+      const existing = (stateRef.current.inspectionReminders || []).find((r) => r.id === id);
+      if (!existing) return;
+      const nowIso = new Date().toISOString();
+      const scheduleChanged =
+        existing.inspectionDate !== input.inspectionDate || existing.startTime !== input.startTime;
+
+      const updated: InspectionReminder = {
+        ...existing,
+        title: input.title.trim(),
+        content: (input.content || '').trim(),
+        inspectionDate: input.inspectionDate,
+        startTime: input.startTime,
+        endTime: input.endTime !== undefined ? input.endTime.trim() : existing.endTime || '',
+        location: input.location.trim(),
+        inspectedUnit:
+          input.inspectedUnit !== undefined
+            ? input.inspectedUnit.trim()
+            : existing.inspectedUnit || '',
+        participants:
+          input.participants !== undefined
+            ? input.participants.trim()
+            : existing.participants || '',
+        notes: input.notes.trim(),
+        linkedTaskId:
+          input.linkedTaskId !== undefined ? input.linkedTaskId.trim() : existing.linkedTaskId || '',
+        seen: scheduleChanged ? false : existing.seen,
+        notifiedKey: scheduleChanged ? '' : existing.notifiedKey,
+        updatedAt: nowIso,
+      };
+      const timeRange = updated.endTime ? `${updated.startTime}–${updated.endTime}` : updated.startTime;
+      const log = makeLog(
+        'INSPECTION_REMINDER_UPDATED',
+        `Cập nhật lịch thanh tra: ${updated.title}`,
+        `Thời gian mới: ${timeRange} ngày ${formatDisplayDate(updated.inspectionDate)}${updated.location ? ` tại ${updated.location}` : ''}. Thông báo nhắc trước 24h đã được tự động đồng bộ.`,
+        { domainId: 'domain-inspect', taskId: updated.linkedTaskId || undefined }
+      );
+      setState((prev) => ({
+        ...prev,
+        inspectionReminders: (prev.inspectionReminders || []).map((r) => (r.id === id ? updated : r)),
+        activityLogs: [log, ...prev.activityLogs],
+        lastUpdatedAt: nowIso,
+      }));
+      syncInspectionReminderDoc(updated).catch(() => {});
+      syncLogDoc(log).catch(() => {});
+      pushToast('success', 'Đã cập nhật lịch thanh tra và đồng bộ nhắc lịch 24h.');
+    },
+    [makeLog, pushToast, syncInspectionReminderDoc, syncLogDoc]
+  );
+
+  const markInspectionReminderSeen = useCallback(
+    (id: string) => {
+      const existing = (stateRef.current.inspectionReminders || []).find((r) => r.id === id);
+      if (!existing) return;
+      const updated = { ...existing, seen: true, updatedAt: new Date().toISOString() };
+      setState((prev) => ({
+        ...prev,
+        inspectionReminders: (prev.inspectionReminders || []).map((r) => (r.id === id ? updated : r)),
+      }));
+      syncInspectionReminderDoc(updated).catch(() => {});
+    },
+    [syncInspectionReminderDoc]
+  );
+
+  const toggleInspectionReminderCompleted = useCallback(
+    (id: string) => {
+      const existing = (stateRef.current.inspectionReminders || []).find((r) => r.id === id);
+      if (!existing) return;
+      const nowIso = new Date().toISOString();
+      const nextCompleted = !Boolean(existing.completed);
+      const updated: InspectionReminder = {
+        ...existing,
+        completed: nextCompleted,
+        completedAt: nextCompleted ? nowIso : '',
+        cancelled: nextCompleted ? false : existing.cancelled,
+        updatedAt: nowIso,
+      };
+      const log = makeLog(
+        'INSPECTION_REMINDER_COMPLETED',
+        nextCompleted
+          ? `Hoàn thành lịch thanh tra: ${existing.title}`
+          : `Mở lại lịch thanh tra: ${existing.title}`,
+        nextCompleted
+          ? `Lịch thanh tra ngày ${formatDisplayDate(existing.inspectionDate)} lúc ${existing.startTime} đã hoàn thành và tự động ẩn khỏi thanh nhắc lịch.`
+          : `Lịch thanh tra ngày ${formatDisplayDate(existing.inspectionDate)} lúc ${existing.startTime} được mở lại theo dõi.`,
+        { domainId: 'domain-inspect', taskId: existing.linkedTaskId || undefined }
+      );
+      setState((prev) => ({
+        ...prev,
+        inspectionReminders: (prev.inspectionReminders || []).map((r) => (r.id === id ? updated : r)),
+        activityLogs: [log, ...prev.activityLogs],
+        lastUpdatedAt: nowIso,
+      }));
+      syncInspectionReminderDoc(updated).catch(() => {});
+      syncLogDoc(log).catch(() => {});
+      pushToast(
+        'success',
+        nextCompleted
+          ? `Đã đánh dấu hoàn thành "${existing.title}".`
+          : `Đã mở lại lịch thanh tra "${existing.title}".`
+      );
+    },
+    [makeLog, pushToast, syncInspectionReminderDoc, syncLogDoc]
+  );
+
+  const deleteOrCancelInspectionReminder = useCallback(
+    (id: string, mode: 'cancel' | 'delete') => {
+      const existing = (stateRef.current.inspectionReminders || []).find((r) => r.id === id);
+      if (!existing) return;
+      const nowIso = new Date().toISOString();
+
+      if (mode === 'cancel') {
+        const updated: InspectionReminder = {
+          ...existing,
+          cancelled: true,
+          completed: false,
+          updatedAt: nowIso,
+        };
+        const log = makeLog(
+          'INSPECTION_REMINDER_CANCELLED',
+          `Hủy lịch thanh tra: ${existing.title}`,
+          `Đã ngừng nhắc lịch cho cuộc thanh tra ngày ${formatDisplayDate(existing.inspectionDate)}. Lịch sử thông báo vẫn được lưu để xem lại.`,
+          { domainId: 'domain-inspect', taskId: existing.linkedTaskId || undefined }
+        );
+        setState((prev) => ({
+          ...prev,
+          inspectionReminders: (prev.inspectionReminders || []).map((r) => (r.id === id ? updated : r)),
+          activityLogs: [log, ...prev.activityLogs],
+          lastUpdatedAt: nowIso,
+        }));
+        syncInspectionReminderDoc(updated).catch(() => {});
+        syncLogDoc(log).catch(() => {});
+        pushToast('info', `Đã hủy lịch thanh tra "${existing.title}".`);
+      } else {
+        const log = makeLog(
+          'INSPECTION_REMINDER_CANCELLED',
+          `Xóa lịch thanh tra: ${existing.title}`,
+          `Đã xóa khỏi danh sách lịch thanh tra (không ảnh hưởng công việc Thanh tra liên kết).`,
+          { domainId: 'domain-inspect', taskId: existing.linkedTaskId || undefined }
+        );
+        setState((prev) => ({
+          ...prev,
+          inspectionReminders: (prev.inspectionReminders || []).filter((r) => r.id !== id),
+          activityLogs: [log, ...prev.activityLogs],
+          lastUpdatedAt: nowIso,
+        }));
+        if (selectedInspectionReminderId === id) {
+          setSelectedInspectionReminderId(null);
+        }
+        if (authUser) {
+          deleteDoc(doc(db, 'users', authUser.uid, 'inspectionReminders', id))
+            .then(() => trackSparkOps({ deletes: 1 }))
+            .catch((err) =>
+              recordSyncError(
+                err,
+                OperationType.DELETE,
+                `users/${authUser.uid}/inspectionReminders/${id}`
+              )
+            );
+          syncLogDoc(log).catch(() => {});
+        }
+        pushToast('success', `Đã xóa lịch thanh tra "${existing.title}".`);
+      }
+    },
+    [
+      authUser,
+      makeLog,
+      pushToast,
+      recordSyncError,
+      selectedInspectionReminderId,
+      syncInspectionReminderDoc,
+      syncLogDoc,
+      trackSparkOps,
+    ]
   );
 
   // Settings, Restore, Import
@@ -3395,27 +5014,11 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (authUser) {
         const merged = { ...stateRef.current.settings, ...updates };
-        setDoc(
-          doc(db, 'users', authUser.uid),
-          {
-            uid: authUser.uid,
-            email: authUser.email || 'duc.bm@hus.edu.vn',
-            displayName: merged.displayName,
-            defaultYear:
-              typeof merged.defaultYear === 'number' ? merged.defaultYear : deleteField(),
-            defaultReminderDays: merged.defaultReminderDays,
-            defaultPriority: merged.defaultPriority,
-            density: merged.density,
-            defaultTaskView: merged.defaultTaskView,
-            browserNotifications: merged.browserNotifications,
-            serverUpdatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${authUser.uid}`));
+        syncUserProfileDoc(authUser, merged).catch(() => {});
       }
       pushToast('success', 'Đã lưu cài đặt hệ thống.');
     },
-    [authUser, pushToast]
+    [authUser, pushToast, syncUserProfileDoc]
   );
 
   // Work Templates CRUD (18.1 - 18.7)
@@ -3561,14 +5164,16 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lastUpdatedAt: nowIso,
       }));
       if (authUser) {
-        deleteDoc(doc(db, 'users', authUser.uid, 'templates', id)).catch((err) =>
-          handleFirestoreError(err, OperationType.DELETE, `users/${authUser.uid}/templates/${id}`)
-        );
+        deleteDoc(doc(db, 'users', authUser.uid, 'templates', id))
+          .then(() => trackSparkOps({ deletes: 1 }))
+          .catch((err) =>
+            recordSyncError(err, OperationType.DELETE, `users/${authUser.uid}/templates/${id}`)
+          );
         syncLogDoc(log).catch(() => {});
       }
       pushToast('success', `Đã xóa mẫu công việc "${target.name}".`);
     },
-    [authUser, makeLog, pushToast, syncLogDoc]
+    [authUser, makeLog, pushToast, recordSyncError, syncLogDoc, trackSparkOps]
   );
 
   const toggleTemplateFrequent = useCallback(
@@ -3630,47 +5235,74 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const restoreWorkspaceState = useCallback(
-    (newState: AppWorkspaceState) => {
+    (newState: AppWorkspaceState, mode: BackupRestoreMode = 'merge') => {
       const nowIso = new Date().toISOString();
-      const normalizedTasks = newState.tasks.map((t) => ({
-        ...t,
-        managementYear: getTaskManagementYear(t),
-      }));
-      const defaultYear = parseStoredDefaultYear(newState.settings);
+      const planned = applyBackupRestorePlan(stateRef.current, newState, mode, nowIso);
+      const defaultYear = parseStoredDefaultYear(planned.settings);
       const managedYears = ensureManagedYearsConsistency(
-        newState.managedYears,
-        normalizedTasks,
+        planned.managedYears,
+        planned.tasks,
         defaultYear
       );
       const taskCounters = reconcileTaskCounters(
-        newState.taskCounters,
-        normalizedTasks,
+        planned.taskCounters,
+        planned.tasks,
         managedYears
       );
+      const modeLabel =
+        mode === 'merge'
+          ? 'Gộp thông minh (giữ bản mới hơn, không trùng lặp)'
+          : mode === 'add_only'
+          ? 'Chỉ thêm dữ liệu chưa có'
+          : 'Thay thế toàn bộ bằng bản sao lưu';
       const log = makeLog(
         'DATA_RESTORED',
-        'Khôi phục dữ liệu từ bản sao lưu JSON',
-        `Đã khôi phục ${newState.domains.length} mảng công việc, ${normalizedTasks.length} công việc và ${managedYears.length} năm quản lý.`
+        `Khôi phục dữ liệu từ bản sao lưu JSON (${modeLabel})`,
+        `Kết quả sau khôi phục: ${planned.domains.length} mảng công việc, ${planned.tasks.length} công việc, ${managedYears.length} năm quản lý, ${planned.examReminders.length} lịch thi, ${(planned.inspectionReminders || []).length} lịch thanh tra.`
       );
       const restored: AppWorkspaceState = {
-        ...newState,
-        tasks: normalizedTasks,
-        taskCounters,
+        ...planned,
         managedYears,
-        templates: Array.isArray(newState.templates) ? newState.templates : INITIAL_WORK_TEMPLATES,
-        settings: { ...DEFAULT_SETTINGS, ...(newState.settings || {}), defaultYear },
-        activityLogs: [log, ...(newState.activityLogs || [])],
+        taskCounters,
+        settings: { ...DEFAULT_SETTINGS, ...(planned.settings || {}), defaultYear },
+        activityLogs: [log, ...(planned.activityLogs || [])].slice(0, 500),
         lastUpdatedAt: nowIso,
       };
       setState(restored);
       setSelectedYear(resolveActiveDefaultYear(defaultYear, managedYears));
       if (authUser) {
-        uploadStateToCloud(authUser, restored).catch(() => {});
+        uploadStateToCloud(authUser, restored, { skipUnchanged: true }).catch(() => {});
       }
-      pushToast('success', 'Đã khôi phục dữ liệu thành công.');
+      pushToast('success', 'Đã khôi phục dữ liệu theo chế độ đã chọn.');
     },
     [authUser, makeLog, pushToast, uploadStateToCloud]
   );
+
+  const restorePreSyncBackup = useCallback(() => {
+    try {
+      const raw = localStorage.getItem(PRE_SYNC_BACKUP_KEY);
+      if (!raw) {
+        pushToast('warning', 'Không tìm thấy bản lưu cục bộ trước khi đồng bộ.');
+        return;
+      }
+      const rawParsed = JSON.parse(raw) as AppWorkspaceState | { data?: AppWorkspaceState };
+      const parsed =
+        rawParsed && typeof rawParsed === 'object' && 'data' in rawParsed && rawParsed.data
+          ? rawParsed.data
+          : (rawParsed as AppWorkspaceState);
+      if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.domains)) {
+        pushToast('error', 'Bản lưu cục bộ trước khi đồng bộ không hợp lệ.');
+        return;
+      }
+      restoreWorkspaceState(parsed, 'merge');
+      pushToast(
+        'success',
+        'Đã gộp lại dữ liệu cục bộ trước khi đồng bộ Cloud mà không làm mất dữ liệu hiện có.'
+      );
+    } catch {
+      pushToast('error', 'Không thể đọc bản lưu cục bộ trước khi đồng bộ.');
+    }
+  }, [pushToast, restoreWorkspaceState]);
 
   const importTasksBatch = useCallback(
     async (tasksToImport: WorkTask[]) => {
@@ -3694,57 +5326,95 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (authUser) {
         try {
           const reserved = await runTransaction(db, async (tx) => {
-            const localCounters = readMergedLocalStorageCounters();
             const counterDocs = new Map<
               number,
-              { ref: ReturnType<typeof doc>; exists: boolean; serverLastSeq: number }
+              {
+                ref: ReturnType<typeof doc>;
+                exists: boolean;
+                lastSequence: number;
+                reusableSequences?: number[];
+              }
             >();
 
             for (const yr of uniqueYears) {
               const yearKey = String(yr);
               const ref = doc(db, 'users', authUser.uid, 'taskCounters', yearKey);
               const snap = await tx.get(ref);
-              const serverLastSeq = snap.exists()
-                ? Number((snap.data() as { lastSequence?: number }).lastSequence || 0)
-                : 0;
-              counterDocs.set(yr, { ref, exists: snap.exists(), serverLastSeq });
+              const data = snap.exists()
+                ? (snap.data() as { lastSequence?: number; reusableSequences?: number[] })
+                : undefined;
+              counterDocs.set(yr, {
+                ref,
+                exists: snap.exists(),
+                lastSequence: Number(data?.lastSequence || 0),
+                reusableSequences: data?.reusableSequences,
+              });
             }
 
-            const combinedCounters: Record<string, number> = { ...localCounters };
+            const runningTasks: Pick<WorkTask, 'code'>[] = [...stateRef.current.tasks];
+            const codes: string[] = [];
+            const nextStateByYear = new Map<
+              number,
+              { exists: boolean; lastSequence: number; reusableSequences?: number[] }
+            >();
             for (const [yr, info] of counterDocs.entries()) {
-              const yKey = String(yr);
-              combinedCounters[yKey] = Math.max(info.serverLastSeq, combinedCounters[yKey] ?? 0);
+              nextStateByYear.set(yr, {
+                exists: info.exists,
+                lastSequence: info.lastSequence,
+                reusableSequences: info.reusableSequences,
+              });
             }
 
-            const batchAlloc = allocateBatchTaskCodes(
-              taskYears,
-              combinedCounters,
-              stateRef.current.tasks
-            );
+            for (const yr of taskYears) {
+              const cur = nextStateByYear.get(yr) || { exists: false, lastSequence: 0 };
+              const alloc = allocateTaskCodeFromCounterState({
+                managementYear: yr,
+                tasks: runningTasks,
+                serverCounter: cur,
+              });
+              codes.push(alloc.code);
+              runningTasks.push({ code: alloc.code });
+              nextStateByYear.set(yr, {
+                exists: cur.exists,
+                lastSequence: alloc.nextLastSeq,
+                reusableSequences: alloc.nextReusableSequences,
+              });
+            }
 
             for (const [yr, info] of counterDocs.entries()) {
               const yKey = String(yr);
-              const targetSeq = batchAlloc.nextCounters[yKey] ?? info.serverLastSeq;
+              const finalCounter = nextStateByYear.get(yr)!;
+              const normalizedCounter = normalizeTaskCounterForFirestore(
+                {
+                  id: yKey,
+                  year: yr,
+                  lastSequence: finalCounter.lastSequence,
+                  reusableSequences: finalCounter.reusableSequences ?? [],
+                  updatedAt: nowIso,
+                },
+                authUser.uid,
+                nowIso
+              );
               if (!info.exists) {
                 tx.set(info.ref, {
-                  id: yKey,
-                  ownerId: authUser.uid,
-                  year: yr,
-                  lastSequence: targetSeq,
-                  updatedAt: nowIso,
+                  ...normalizedCounter,
                   serverCreatedAt: serverTimestamp(),
                   serverUpdatedAt: serverTimestamp(),
                 });
-              } else if (targetSeq > info.serverLastSeq) {
+              } else {
                 tx.update(info.ref, {
-                  lastSequence: targetSeq,
-                  updatedAt: nowIso,
+                  lastSequence: normalizedCounter.lastSequence,
+                  reusableSequences: normalizedCounter.reusableSequences,
+                  updatedAt: normalizedCounter.updatedAt,
                   serverUpdatedAt: serverTimestamp(),
                 });
               }
             }
 
-            return batchAlloc;
+            return {
+              codes,
+              nextCounters: reconcileTaskCounters(undefined, runningTasks, stateRef.current.managedYears),
+            };
           });
 
           finalTasks = unlockedTasks.map((t, idx) => ({
@@ -3753,12 +5423,9 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
             code: reserved.codes[idx],
           }));
           nextCounters = reserved.nextCounters;
+          trackSparkOps({ reads: uniqueYears.length, writes: uniqueYears.length });
         } catch (error) {
-          pushToast(
-            'error',
-            `Không thể cấp mã và nhập công việc lên Cloud Firestore: ${error instanceof Error ? error.message : 'Lỗi không xác định'}`
-          );
-          handleFirestoreError(error, OperationType.WRITE, `users/${authUser.uid}/taskCounters`);
+          recordSyncError(error, OperationType.WRITE, `users/${authUser.uid}/taskCounters`, true);
           return;
         }
       } else {
@@ -3809,6 +5476,10 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (authUser) {
         try {
+          const uniqueImportedDomainIds = Array.from(new Set(finalTasks.map((t) => t.domainId)));
+          for (const domId of uniqueImportedDomainIds) {
+            await ensureDomainExistsOnCloud(authUser, domId);
+          }
           const ops: Array<{
             ref: ReturnType<typeof doc>;
             payload: Record<string, unknown>;
@@ -3816,32 +5487,38 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           for (const t of finalTasks) {
             ops.push({
               ref: doc(db, 'users', authUser.uid, 'tasks', t.id),
-              payload: sanitizeForFirestore({
-                ...t,
-                ownerId: authUser.uid,
+              payload: {
+                ...normalizeTaskForFirestore(t, authUser.uid, nowIso),
                 serverCreatedAt: serverTimestamp(),
                 serverUpdatedAt: serverTimestamp(),
-              }),
+              },
             });
           }
           ops.push({
             ref: doc(db, 'users', authUser.uid, 'activityLogs', log.id),
-            payload: sanitizeForFirestore({
-              ...log,
-              ownerId: authUser.uid,
+            payload: {
+              ...normalizeActivityLogForFirestore(log, authUser.uid, nowIso),
               serverCreatedAt: serverTimestamp(),
-            }),
+            },
           });
           const CHUNK_SIZE = 400;
           for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const batchSlice = ops.slice(i, i + CHUNK_SIZE);
             const batch = writeBatch(db);
-            for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            for (const op of batchSlice) {
               batch.set(op.ref, op.payload);
             }
             await batch.commit();
+            trackSparkOps({ writes: batchSlice.length });
           }
+          finalTasks.forEach((t) => {
+            syncedServerIdsRef.current.tasks.add(t.id);
+            syncedDocsSnapshotRef.current.tasks.set(t.id, t);
+          });
+          syncedServerIdsRef.current.logs.add(log.id);
+          setLastSyncError(null);
         } catch (error) {
-          handleFirestoreError(error, OperationType.WRITE, `users/${authUser.uid}/tasks`);
+          recordSyncError(error, OperationType.WRITE, `users/${authUser.uid}/tasks`, true);
         }
       }
 
@@ -3852,7 +5529,7 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : `Đã nhập thành công ${finalTasks.length} công việc từ Excel.`
       );
     },
-    [authUser, makeLog, pushToast, readMergedLocalStorageCounters]
+    [authUser, ensureDomainExistsOnCloud, makeLog, pushToast, readMergedLocalStorageCounters, recordSyncError, trackSparkOps]
   );
 
   const value: WorkContextValue = {
@@ -3873,6 +5550,9 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
     selectedExamReminderId,
     openExamReminderDetail,
     closeExamReminderDetail,
+    selectedInspectionReminderId,
+    openInspectionReminderDetail,
+    closeInspectionReminderDetail,
     nowTick,
     notifications,
     unreadNotificationCount,
@@ -3883,15 +5563,23 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
     dismissToast,
     authUser,
     authLoading,
+    isOnline,
+    hasPendingWrites,
     cloudSyncStatus,
+    lastSyncError,
+    syncConflicts,
+    sparkUsage,
+    hasPreSyncBackup,
     authError,
     domainAuthStatus,
     isCheckingAuthDomains,
     clearAuthError,
+    clearSyncConflicts,
     recheckAuthorizedDomains,
     signInWithGoogle,
     signOutGoogle,
     syncLocalToCloud,
+    restorePreSyncBackup,
     createManagedYear,
     updateManagedYear,
     deleteManagedYear,
@@ -3924,6 +5612,11 @@ export const WorkProvider: React.FC<{ children: React.ReactNode }> = ({ children
     toggleExamReminderCompleted,
     deleteOrCancelExamReminder,
     importExamRemindersBatch,
+    createInspectionReminder,
+    updateInspectionReminder,
+    markInspectionReminderSeen,
+    toggleInspectionReminderCompleted,
+    deleteOrCancelInspectionReminder,
     createTemplate,
     updateTemplate,
     deleteTemplate,

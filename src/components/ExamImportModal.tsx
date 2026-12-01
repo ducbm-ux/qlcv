@@ -508,7 +508,9 @@ export const ExamImportModal: React.FC<ExamImportModalProps> = ({
                               Tên kỳ thi / Môn thi *
                             </th>
                             <th className="px-2.5 py-2 font-semibold min-w-[155px]">Hình thức thi</th>
-                            <th className="px-2.5 py-2 font-semibold min-w-[118px]">Ngày thi *</th>
+                            <th className="px-2.5 py-2 font-semibold min-w-[132px]">
+                              Ngày thi * (dd/mm/yyyy)
+                            </th>
                             <th className="px-2.5 py-2 font-semibold min-w-[88px]">Giờ BĐ *</th>
                             <th className="px-2.5 py-2 font-semibold min-w-[88px]">Giờ KT</th>
                             <th className="px-2.5 py-2 font-semibold min-w-[175px]">
@@ -569,7 +571,7 @@ export const ExamImportModal: React.FC<ExamImportModalProps> = ({
                                   <input
                                     type="text"
                                     value={row.examDateRaw}
-                                    placeholder="YYYY-MM-DD"
+                                    placeholder="dd/mm/yyyy"
                                     aria-label={`Dòng ${row.rowNumber} Ngày thi`}
                                     onChange={(e) =>
                                       handleCellChange(row.rowKey, 'examDateRaw', e.target.value)

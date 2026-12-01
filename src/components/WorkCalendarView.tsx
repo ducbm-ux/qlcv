@@ -872,7 +872,7 @@ export const WorkCalendarView: React.FC<WorkCalendarViewProps> = ({ onOpenNewTas
                             isToday ? 'text-[#B8860B]' : 'text-[#3E2723]'
                           }`}
                         >
-                          {formatDisplayDate(cell.dateStr).slice(0, 5)}
+                          {formatDisplayDate(cell.dateStr)}
                         </span>
                       </div>
                       {dupCount >= 2 && (

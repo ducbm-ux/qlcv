@@ -5,7 +5,15 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   DomainAuthorizationStatus,
@@ -15,7 +23,23 @@ import {
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createFirestoreClient(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreClient();
 export const auth = getAuth(app);
 auth.useDeviceLanguage();
 
@@ -32,7 +56,10 @@ export const FIREBASE_PUBLIC_INFO = {
   authDomain: firebaseConfig.authDomain,
   firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
   hasOAuthClientId: Boolean(firebaseConfig.oAuthClientId),
+  planLabel: 'Spark (No-cost / Miễn phí)',
   consoleAuthSettingsUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`,
+  consoleUsageUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/usage`,
+  consoleFirestoreUrl: `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data`,
 } as const;
 
 export async function checkProjectAuthorizedDomains(): Promise<DomainAuthorizationStatus> {

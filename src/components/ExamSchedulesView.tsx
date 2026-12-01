@@ -25,6 +25,7 @@ import {
 import { useWork } from '../context/WorkContext';
 import { ExamReminder, ExamScheduleViewMode } from '../types/work';
 import {
+  addDaysToIsoDate,
   doesDateMatchYearFilter,
   evaluateExamReminder,
   filterExamReminders,
@@ -33,12 +34,15 @@ import {
   formatIsoDateLocal,
   getExamScheduleBucket,
   getTaskManagementYear,
+  getVietnamIsoDateFromTimestamp,
+  getVietnamTodayIso,
 } from '../utils/workRules';
 import { downloadExamScheduleExcelTemplate } from '../utils/examImport';
 import { exportExamReminderIcs } from '../utils/exporters';
 import { ConfirmModal, ExamReminderModal } from './ActionModals';
 import { ExamImportModal } from './ExamImportModal';
 import { SystemYearFilter } from './SystemYearFilter';
+import { VietnameseDateInput } from './VietnameseDateInput';
 
 type ExamListBucketTab = 'upcoming' | 'past' | 'history';
 
@@ -65,11 +69,14 @@ export const ExamSchedulesView: React.FC = () => {
     openTaskDetail,
   } = useWork();
 
-  const todayStr = formatIsoDateLocal(nowTick);
+  const todayStr = getVietnamTodayIso(nowTick);
 
   const [bucketTab, setBucketTab] = useState<ExamListBucketTab>('upcoming');
   const [viewMode, setViewMode] = useState<ExamScheduleViewMode>('list');
-  const [calendarSubCursor, setCalendarSubCursor] = useState<Date>(() => new Date());
+  const [calendarSubCursor, setCalendarSubCursor] = useState<Date>(() => {
+    const t = getVietnamTodayIso();
+    return new Date(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10)));
+  });
   const [selectedDay, setSelectedDay] = useState<string>(todayStr);
 
   // Filters
@@ -174,7 +181,13 @@ export const ExamSchedulesView: React.FC = () => {
           const linked = l.taskId ? taskMap.get(l.taskId) : undefined;
           if (linked) {
             if (getTaskManagementYear(linked) !== selectedYear) return false;
-          } else if (!doesDateMatchYearFilter(l.timestamp.slice(0, 10), selectedYear, state.managedYears)) {
+          } else if (
+            !doesDateMatchYearFilter(
+              getVietnamIsoDateFromTimestamp(l.timestamp),
+              selectedYear,
+              state.managedYears
+            )
+          ) {
             return false;
           }
         }
@@ -229,10 +242,11 @@ export const ExamSchedulesView: React.FC = () => {
 
   const shiftCalendar = (dir: -1 | 1) => {
     if (viewMode === 'day') {
-      const d = new Date(`${selectedDay}T00:00:00`);
-      d.setDate(d.getDate() + dir);
-      setSelectedDay(formatIsoDateLocal(d));
-      setCalendarSubCursor(d);
+      const nextIso = addDaysToIsoDate(selectedDay, dir);
+      setSelectedDay(nextIso);
+      setCalendarSubCursor(
+        new Date(Number(nextIso.slice(0, 4)), Number(nextIso.slice(5, 7)) - 1, Number(nextIso.slice(8, 10)))
+      );
       return;
     }
     const next = new Date(calendarSubCursor);
@@ -569,22 +583,22 @@ export const ExamSchedulesView: React.FC = () => {
             ))}
           </select>
 
-          <input
-            type="date"
+          <VietnameseDateInput
+            compact
             value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            aria-label="Từ ngày thi"
-            title="Từ ngày thi"
-            className="px-2.5 py-1.5 text-xs bg-white border border-[#DCD8CF] rounded-lg"
+            onChange={setFromDate}
+            placeholder="Từ ngày (dd/mm/yyyy)"
+            ariaLabel="Từ ngày thi"
+            title="Từ ngày thi (dd/mm/yyyy)"
           />
 
-          <input
-            type="date"
+          <VietnameseDateInput
+            compact
             value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            aria-label="Đến ngày thi"
-            title="Đến ngày thi"
-            className="px-2.5 py-1.5 text-xs bg-white border border-[#DCD8CF] rounded-lg"
+            onChange={setToDate}
+            placeholder="Đến ngày (dd/mm/yyyy)"
+            ariaLabel="Đến ngày thi"
+            title="Đến ngày thi (dd/mm/yyyy)"
           />
         </div>
 
@@ -698,9 +712,14 @@ export const ExamSchedulesView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  const nowDate = new Date();
                   setSelectedDay(todayStr);
-                  setCalendarSubCursor(nowDate);
+                  setCalendarSubCursor(
+                    new Date(
+                      Number(todayStr.slice(0, 4)),
+                      Number(todayStr.slice(5, 7)) - 1,
+                      Number(todayStr.slice(8, 10))
+                    )
+                  );
                 }}
                 className="px-2.5 py-1 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
               >

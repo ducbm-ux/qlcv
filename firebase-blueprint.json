@@ -125,6 +125,35 @@
       },
       "required": ["id", "ownerId", "title", "examDate", "startTime", "location", "notes", "seen", "cancelled", "notifiedKey", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
     },
+    "InspectionReminder": {
+      "title": "InspectionReminder",
+      "description": "Lịch nhắc thanh tra thuộc mảng Thanh tra (nhắc trước 24 giờ).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "content": { "type": "string", "maxLength": 2000 },
+        "inspectionDate": { "type": "string", "minLength": 10, "maxLength": 32 },
+        "startTime": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "location": { "type": "string", "maxLength": 240 },
+        "inspectedUnit": { "type": "string", "maxLength": 240 },
+        "participants": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "linkedTaskId": { "type": "string", "maxLength": 128 },
+        "seen": { "type": "boolean" },
+        "cancelled": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "notifiedKey": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverCreatedAt": { "type": "string", "format": "date-time" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "content", "inspectionDate", "startTime", "location", "notes", "seen", "cancelled", "notifiedKey", "createdAt", "updatedAt", "serverCreatedAt", "serverUpdatedAt"]
+    },
     "ActivityLog": {
       "title": "ActivityLog",
       "description": "Nhật ký và lịch sử thay đổi bất biến của công việc và công đoạn.",
@@ -171,13 +200,14 @@
     },
     "TaskYearCounter": {
       "title": "TaskYearCounter",
-      "description": "Bộ đếm số thứ tự tăng dần đơn điệu theo từng năm quản lý để cấp mã công việc CV-Năm-Thứ tự duy nhất.",
+      "description": "Bộ đếm số thứ tự theo từng năm quản lý kèm danh sách số thứ tự đã giải phóng để cấp mã công việc CV-Năm-Thứ tự duy nhất và cho phép tái sử dụng khi xóa.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "year": { "type": "number" },
         "lastSequence": { "type": "number" },
+        "reusableSequences": { "type": "array" },
         "updatedAt": { "type": "string", "maxLength": 64 },
         "serverCreatedAt": { "type": "string", "format": "date-time" },
         "serverUpdatedAt": { "type": "string", "format": "date-time" }
@@ -204,7 +234,7 @@
     },
     "/users/{userId}/taskCounters/{counterId}": {
       "schema": { "$ref": "#/entities/TaskYearCounter" },
-      "description": "Bộ đếm cấp mã công việc CV-Năm-Thứ tự không tái sử dụng khi xóa."
+      "description": "Bộ đếm cấp mã công việc CV-Năm-Thứ tự (hỗ trợ tái sử dụng số thứ tự khi xóa công việc)."
     },
     "/users/{userId}/templates/{templateId}": {
       "schema": { "$ref": "#/entities/WorkTemplate" },
@@ -213,6 +243,10 @@
     "/users/{userId}/examReminders/{reminderId}": {
       "schema": { "$ref": "#/entities/ExamReminder" },
       "description": "Lịch nhắc tổ chức thi và coi thi của người dùng."
+    },
+    "/users/{userId}/inspectionReminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/InspectionReminder" },
+      "description": "Lịch nhắc thanh tra của người dùng."
     },
     "/users/{userId}/activityLogs/{logId}": {
       "schema": { "$ref": "#/entities/ActivityLog" },

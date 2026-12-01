@@ -8,6 +8,7 @@ import { DashboardView } from './components/DashboardView';
 import { TodayWorkPanel } from './components/TodayWorkPanel';
 import { TasksWorkspaceView } from './components/TasksWorkspaceView';
 import { ExamSchedulesView } from './components/ExamSchedulesView';
+import { InspectionSchedulesView } from './components/InspectionSchedulesView';
 import { WorkCalendarView } from './components/WorkCalendarView';
 import { ActivityLogView } from './components/ActivityLogView';
 import { ReportsView } from './components/ReportsView';
@@ -18,8 +19,10 @@ import {
   ConfirmModal,
   ExamReminderDetailModal,
   ExamReminderModal,
+  InspectionReminderDetailModal,
+  InspectionReminderModal,
 } from './components/ActionModals';
-import { ExamReminder } from './types/work';
+import { ExamReminder, InspectionReminder } from './types/work';
 
 const WorkspaceShell: React.FC = () => {
   const {
@@ -30,11 +33,17 @@ const WorkspaceShell: React.FC = () => {
     dismissToast,
     selectedExamReminderId,
     closeExamReminderDetail,
+    selectedInspectionReminderId,
+    closeInspectionReminderDetail,
     openTaskDetail,
     updateExamReminder,
     createExamReminder,
     toggleExamReminderCompleted,
     deleteOrCancelExamReminder,
+    updateInspectionReminder,
+    createInspectionReminder,
+    toggleInspectionReminderCompleted,
+    deleteOrCancelInspectionReminder,
   } = useWork();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -53,6 +62,14 @@ const WorkspaceShell: React.FC = () => {
   const [editingExam, setEditingExam] = useState<ExamReminder | null>(null);
   const [examConfirmTarget, setExamConfirmTarget] = useState<{
     reminder: ExamReminder;
+    mode: 'cancel' | 'delete';
+  } | null>(null);
+
+  // Root-level Inspection Reminder edit / cancel / delete modals (accessible from Header & Detail modal anywhere)
+  const [inspectionModalOpen, setInspectionModalOpen] = useState(false);
+  const [editingInspection, setEditingInspection] = useState<InspectionReminder | null>(null);
+  const [inspectionConfirmTarget, setInspectionConfirmTarget] = useState<{
+    reminder: InspectionReminder;
     mode: 'cancel' | 'delete';
   } | null>(null);
 
@@ -75,6 +92,25 @@ const WorkspaceShell: React.FC = () => {
 
   const examTasks = useMemo(
     () => state.tasks.filter((t) => t.domainId === 'domain-exam'),
+    [state.tasks]
+  );
+
+  const selectedInspectionReminder = useMemo(
+    () =>
+      selectedInspectionReminderId
+        ? (state.inspectionReminders || []).find((r) => r.id === selectedInspectionReminderId) ||
+          null
+        : null,
+    [selectedInspectionReminderId, state.inspectionReminders]
+  );
+
+  const linkedTaskForInspection = useMemo(() => {
+    if (!selectedInspectionReminder?.linkedTaskId) return null;
+    return state.tasks.find((t) => t.id === selectedInspectionReminder.linkedTaskId) || null;
+  }, [selectedInspectionReminder, state.tasks]);
+
+  const inspectionTasks = useMemo(
+    () => state.tasks.filter((t) => t.domainId === 'domain-inspect'),
     [state.tasks]
   );
 
@@ -129,6 +165,8 @@ const WorkspaceShell: React.FC = () => {
           )}
 
           {activeNav === 'exam-schedules' && <ExamSchedulesView />}
+
+          {activeNav === 'inspection-schedules' && <InspectionSchedulesView />}
 
           {activeNav === 'calendar' && <WorkCalendarView onOpenNewTask={openNewTask} />}
 
@@ -209,6 +247,62 @@ const WorkspaceShell: React.FC = () => {
           }
         }}
         onClose={() => setExamConfirmTarget(null)}
+      />
+
+      <InspectionReminderDetailModal
+        reminder={selectedInspectionReminder}
+        linkedTask={linkedTaskForInspection}
+        now={nowTick}
+        onClose={closeInspectionReminderDetail}
+        onEdit={(rem) => {
+          setEditingInspection(rem);
+          setInspectionModalOpen(true);
+        }}
+        onToggleCompleted={toggleInspectionReminderCompleted}
+        onCancel={(rem) => setInspectionConfirmTarget({ reminder: rem, mode: 'cancel' })}
+        onDelete={(rem) => setInspectionConfirmTarget({ reminder: rem, mode: 'delete' })}
+        onOpenLinkedTask={openTaskDetail}
+      />
+
+      <InspectionReminderModal
+        open={inspectionModalOpen}
+        editingReminder={editingInspection}
+        inspectionTasks={inspectionTasks}
+        onSave={(data) => {
+          if (editingInspection) updateInspectionReminder(editingInspection.id, data);
+          else createInspectionReminder(data);
+        }}
+        onClose={() => {
+          setInspectionModalOpen(false);
+          setEditingInspection(null);
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(inspectionConfirmTarget)}
+        title={
+          inspectionConfirmTarget?.mode === 'cancel'
+            ? 'Hủy lịch thanh tra'
+            : 'Xóa lịch thanh tra'
+        }
+        message={
+          inspectionConfirmTarget?.mode === 'cancel'
+            ? `Xác nhận hủy lịch "${inspectionConfirmTarget.reminder.title}"? Hệ thống sẽ ngừng hiển thị nhắc lịch trên thanh tiêu đề nhưng vẫn lưu lịch sử.`
+            : `Xác nhận xóa lịch "${inspectionConfirmTarget?.reminder.title}"? Công việc Thanh tra liên kết (nếu có) vẫn được giữ nguyên.`
+        }
+        confirmLabel={inspectionConfirmTarget?.mode === 'cancel' ? 'Xác nhận hủy' : 'Xóa lịch'}
+        onConfirm={() => {
+          if (inspectionConfirmTarget) {
+            deleteOrCancelInspectionReminder(
+              inspectionConfirmTarget.reminder.id,
+              inspectionConfirmTarget.mode
+            );
+            if (inspectionConfirmTarget.mode === 'delete') {
+              closeInspectionReminderDetail();
+            }
+          }
+        }}
+        onClose={() => setInspectionConfirmTarget(null)}
       />
 
       {/* Toast Notifications */}

@@ -75,15 +75,18 @@ test('createExamScheduleTemplateWorkbook produces valid main & guide sheets that
   assert.equal(parsed.rows.length, 3);
   assert.equal(parsed.rows.every((r) => r.isValid), true);
   assert.equal(parsed.rows[0].linkedTaskId, 'task-kt-1');
+  assert.equal(parsed.rows[0].examDateRaw, '08/12/2026');
   assert.equal(parsed.rows[1].examDate, '2026-12-09');
   assert.equal(parsed.rows[2].normalizedStatus, 'Đã hoàn thành');
 });
 
 test('normalizeExcelDateInput and normalizeExcelTimeInput support strings and Excel numeric serials accurately', () => {
   assert.equal(normalizeExcelDateInput('2026-12-05').iso, '2026-12-05');
+  assert.equal(normalizeExcelDateInput('2026-12-05').displayRaw, '05/12/2026');
   assert.equal(normalizeExcelDateInput('05/12/2026').iso, '2026-12-05');
   assert.equal(normalizeExcelDateInput(46361).iso, '2026-12-05'); // 2026-12-05 Excel serial
   assert.equal(normalizeExcelDateInput('30/02/2026').valid, false);
+  assert.equal(normalizeExcelDateInput('12/25/2026').valid, false);
   assert.equal(normalizeExcelDateInput('2026-13-01').valid, false);
 
   assert.equal(normalizeExcelTimeInput('7:30').time, '07:30');
@@ -176,7 +179,7 @@ test('buildExamImportCommitPlan respects skip / update / add_new and excludes ca
   assert.equal(addNewPlan.toUpdate.length, 0);
 
   // Sync check: Header 24h alerts trigger ONLY for active upcoming imported schedule, never cancelled
-  const now = new Date('2026-11-27T12:00:00');
+  const now = new Date('2026-11-27T12:00:00+07:00');
   const activeAlerts = getActiveHeaderExamReminders(skipPlan.toCreate, now);
   assert.equal(activeAlerts.length, 1);
   assert.equal(activeAlerts[0].reminder.title, 'Lịch thi mới trong 24h');

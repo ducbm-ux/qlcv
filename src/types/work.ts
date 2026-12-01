@@ -43,6 +43,7 @@ export type NavSection =
   | 'domain-exam'
   | 'exam-schedules'
   | 'domain-inspect'
+  | 'inspection-schedules'
   | 'domain-other'
   | `domain-${string}`
   | 'calendar'
@@ -246,6 +247,29 @@ export interface ExamReminder {
   updatedAt: string;
 }
 
+export type InspectionScheduleViewMode = 'day' | 'week' | 'month' | 'list';
+
+export interface InspectionReminder {
+  id: string;
+  title: string;
+  content: string;
+  inspectionDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime?: string; // HH:mm
+  location: string;
+  inspectedUnit?: string;
+  participants?: string;
+  notes: string;
+  linkedTaskId?: string;
+  seen: boolean;
+  cancelled: boolean;
+  completed?: boolean;
+  completedAt?: string;
+  notifiedKey: string; // `${inspectionDate}_${startTime}` when 24h alert triggered
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type ActivityActionType =
   | 'TASK_CREATED'
   | 'TASK_UPDATED'
@@ -279,6 +303,11 @@ export type ActivityActionType =
   | 'EXAM_REMINDER_CANCELLED'
   | 'EXAM_REMINDER_NOTIFIED'
   | 'EXAM_REMINDER_IMPORTED'
+  | 'INSPECTION_REMINDER_CREATED'
+  | 'INSPECTION_REMINDER_UPDATED'
+  | 'INSPECTION_REMINDER_COMPLETED'
+  | 'INSPECTION_REMINDER_CANCELLED'
+  | 'INSPECTION_REMINDER_NOTIFIED'
   | 'TEMPLATE_CREATED'
   | 'TEMPLATE_UPDATED'
   | 'TEMPLATE_DELETED'
@@ -319,6 +348,7 @@ export type NotificationCategory =
   | 'stage_due_soon'
   | 'stale'
   | 'exam_24h'
+  | 'inspection_24h'
   | 'high_priority';
 
 export interface SystemNotification {
@@ -326,7 +356,7 @@ export interface SystemNotification {
   category: NotificationCategory;
   title: string;
   subtitle: string;
-  targetType: 'task' | 'exam';
+  targetType: 'task' | 'exam' | 'inspection';
   taskId?: string;
   stageId?: string;
   reminderId?: string;
@@ -377,6 +407,7 @@ export interface AppWorkspaceState {
   taskCounters?: Record<string, number>;
   templates: WorkTemplate[];
   examReminders: ExamReminder[];
+  inspectionReminders: InspectionReminder[];
   activityLogs: ActivityLog[];
   settings: UserSettings;
   readNotificationIds: string[];

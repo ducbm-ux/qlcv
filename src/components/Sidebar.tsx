@@ -30,6 +30,7 @@ import {
   doesDateMatchYearFilter,
   filterTasksByManagementYear,
   getExamScheduleBucket,
+  getInspectionScheduleBucket,
 } from '../utils/workRules';
 
 interface SidebarProps {
@@ -43,6 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
 
   const [workGroupExpanded, setWorkGroupExpanded] = useState(true);
   const [examGroupExpanded, setExamGroupExpanded] = useState(true);
+  const [inspectGroupExpanded, setInspectGroupExpanded] = useState(true);
   const [settingsGroupExpanded, setSettingsGroupExpanded] = useState(true);
 
   const isSettingsNav = activeNav === 'settings' || activeNav.startsWith('settings-');
@@ -53,6 +55,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
     }
     if (activeNav === 'domain-exam' || activeNav === 'exam-schedules') {
       setExamGroupExpanded(true);
+    }
+    if (activeNav === 'domain-inspect' || activeNav === 'inspection-schedules') {
+      setInspectGroupExpanded(true);
     }
     if (isSettingsNav) {
       setSettingsGroupExpanded(true);
@@ -108,7 +113,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
     [state.examReminders, selectedYear, state.managedYears, nowTick]
   );
 
+  const upcomingInspectionCount = useMemo(
+    () =>
+      (state.inspectionReminders || []).filter(
+        (r) =>
+          !r.cancelled &&
+          !r.completed &&
+          doesDateMatchYearFilter(r.inspectionDate, selectedYear, state.managedYears) &&
+          getInspectionScheduleBucket(r, nowTick) === 'upcoming'
+      ).length,
+    [state.inspectionReminders, selectedYear, state.managedYears, nowTick]
+  );
+
   const examDomainName = state.domains.find((d) => d.id === 'domain-exam')?.name || 'Khảo thí';
+  const inspectDomainName =
+    state.domains.find((d) => d.id === 'domain-inspect')?.name || 'Thanh tra';
 
   const renderFlatButton = (item: {
     id: NavSection;
@@ -197,6 +216,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
 
   const isWorkGroupActive = activeNav === 'today-work' || activeNav === 'all-tasks';
   const isExamGroupActive = activeNav === 'domain-exam' || activeNav === 'exam-schedules';
+  const isInspectGroupActive =
+    activeNav === 'domain-inspect' || activeNav === 'inspection-schedules';
 
   const navContent = (
     <div className="flex flex-col h-full bg-[#EFECE6] border-r border-[#DCD8CF] text-[#2B211D]">
@@ -328,14 +349,50 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
           )}
         </div>
 
-        {/* Thanh tra */}
-        {renderFlatButton({
-          id: 'domain-inspect',
-          label: state.domains.find((d) => d.id === 'domain-inspect')?.name || 'Thanh tra',
-          icon: <ShieldAlert className="w-4 h-4 shrink-0" />,
-          count: countDomainTasks('domain-inspect'),
-          countTitle: `${countDomainTasks('domain-inspect')} công việc đang xử lý`,
-        })}
+        {/* 4. Menu cha: Thanh tra (2 menu con) */}
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            aria-expanded={inspectGroupExpanded}
+            onClick={() => setInspectGroupExpanded((e) => !e)}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-sm transition-colors text-left ${
+              isInspectGroupActive
+                ? 'bg-[#E4DFD5] text-[#3E2723] font-semibold'
+                : 'text-[#3E2723] hover:bg-[#E4DFD5] font-medium'
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-[#730202]" />
+              <span className="truncate whitespace-nowrap">{inspectDomainName}</span>
+            </span>
+            <span className="text-[#786153] shrink-0">
+              {inspectGroupExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </span>
+          </button>
+
+          {inspectGroupExpanded && (
+            <div className="ml-3 pl-2.5 border-l border-[#D6D0C4] space-y-0.5">
+              {renderSubButton({
+                id: 'domain-inspect',
+                label: 'Công việc Thanh tra',
+                icon: <ShieldAlert className="w-3.5 h-3.5 shrink-0" />,
+                count: countDomainTasks('domain-inspect'),
+                countTitle: `${countDomainTasks('domain-inspect')} công việc Thanh tra chưa hoàn thành`,
+              })}
+              {renderSubButton({
+                id: 'inspection-schedules',
+                label: 'Lịch thanh tra',
+                icon: <CalendarClock className="w-3.5 h-3.5 shrink-0" />,
+                count: upcomingInspectionCount,
+                countTitle: `${upcomingInspectionCount} lịch thanh tra sắp diễn ra`,
+              })}
+            </div>
+          )}
+        </div>
 
         {/* Công việc khác */}
         {renderFlatButton({

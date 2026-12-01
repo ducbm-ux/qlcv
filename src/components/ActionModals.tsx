@@ -13,10 +13,14 @@ import {
   CalendarPlus,
   XCircle,
   Trash2,
+  Building2,
+  Users,
+  FileText,
 } from 'lucide-react';
 import {
   DomainColorKey,
   ExamReminder,
+  InspectionReminder,
   ManagedYear,
   WorkDomain,
   WorkTask,
@@ -24,11 +28,15 @@ import {
 } from '../types/work';
 import {
   evaluateExamReminder,
+  evaluateInspectionReminder,
   formatDisplayDate,
   formatDisplayDateTime,
-  formatIsoDateLocal,
+  getVietnamCurrentYear,
+  getVietnamTodayIso,
+  isValidIsoCalendarDate,
 } from '../utils/workRules';
-import { exportExamReminderIcs } from '../utils/exporters';
+import { exportExamReminderIcs, exportInspectionReminderIcs } from '../utils/exporters';
+import { VietnameseDateInput } from './VietnameseDateInput';
 
 /* 1. Confirm Dialog */
 export const ConfirmModal: React.FC<{
@@ -107,16 +115,20 @@ export const ExtensionModal: React.FC<{
   onClose: () => void;
 }> = ({ open, targetTitle, initialDueDate, currentDueDate, onSubmit, onClose }) => {
   const [newDueDate, setNewDueDate] = useState(currentDueDate);
+  const [newDueError, setNewDueError] = useState<string | null>(null);
   const [reason, setReason] = useState('');
-  const [extendedAt, setExtendedAt] = useState(formatIsoDateLocal(new Date()));
+  const [extendedAt, setExtendedAt] = useState(() => getVietnamTodayIso());
+  const [extendedAtError, setExtendedAtError] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (open) {
       setNewDueDate(currentDueDate);
+      setNewDueError(null);
       setReason('');
-      setExtendedAt(formatIsoDateLocal(new Date()));
+      setExtendedAt(getVietnamTodayIso());
+      setExtendedAtError(null);
       setNotes('');
       setError('');
     }
@@ -126,8 +138,16 @@ export const ExtensionModal: React.FC<{
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDueDate) {
-      setError('Vui lòng chọn hạn hoàn thành mới.');
+    if (newDueError) {
+      setError(newDueError);
+      return;
+    }
+    if (!newDueDate || !isValidIsoCalendarDate(newDueDate)) {
+      setError('Vui lòng nhập hạn hoàn thành mới hợp lệ theo định dạng dd/mm/yyyy.');
+      return;
+    }
+    if (extendedAtError || !extendedAt || !isValidIsoCalendarDate(extendedAt)) {
+      setError(extendedAtError || 'Vui lòng nhập ngày thực hiện gia hạn hợp lệ theo định dạng dd/mm/yyyy.');
       return;
     }
     if (!reason.trim()) {
@@ -186,26 +206,28 @@ export const ExtensionModal: React.FC<{
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="ext-new-due" className="block text-xs font-medium text-[#3E2723] mb-1">
-                Hạn hoàn thành mới *
+                Hạn hoàn thành mới (dd/mm/yyyy) *
               </label>
-              <input
+              <VietnameseDateInput
                 id="ext-new-due"
-                type="date"
+                required
                 value={newDueDate}
-                onChange={(e) => setNewDueDate(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+                onChange={setNewDueDate}
+                onValidityChange={setNewDueError}
+                ariaLabel="Hạn hoàn thành mới"
               />
             </div>
             <div>
               <label htmlFor="ext-date" className="block text-xs font-medium text-[#3E2723] mb-1">
-                Ngày thực hiện gia hạn *
+                Ngày thực hiện gia hạn (dd/mm/yyyy) *
               </label>
-              <input
+              <VietnameseDateInput
                 id="ext-date"
-                type="date"
+                required
                 value={extendedAt}
-                onChange={(e) => setExtendedAt(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+                onChange={setExtendedAt}
+                onValidityChange={setExtendedAtError}
+                ariaLabel="Ngày thực hiện gia hạn"
               />
             </div>
           </div>
@@ -363,10 +385,16 @@ export const CompleteTaskModal: React.FC<{
   onSubmit: (actualDate: string) => void;
   onClose: () => void;
 }> = ({ open, taskTitle, onSubmit, onClose }) => {
-  const [actualDate, setActualDate] = useState(formatIsoDateLocal(new Date()));
+  const [actualDate, setActualDate] = useState(() => getVietnamTodayIso());
+  const [dateError, setDateError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState('');
 
   useEffect(() => {
-    if (open) setActualDate(formatIsoDateLocal(new Date()));
+    if (open) {
+      setActualDate(getVietnamTodayIso());
+      setDateError(null);
+      setSubmitError('');
+    }
   }, [open]);
 
   if (!open) return null;
@@ -398,6 +426,10 @@ export const CompleteTaskModal: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (dateError || !actualDate || !isValidIsoCalendarDate(actualDate)) {
+              setSubmitError(dateError || 'Vui lòng nhập ngày hoàn thành thực tế hợp lệ (dd/mm/yyyy).');
+              return;
+            }
             onSubmit(actualDate);
             onClose();
           }}
@@ -405,16 +437,20 @@ export const CompleteTaskModal: React.FC<{
         >
           <div>
             <label htmlFor="actual-completed-date" className="block text-xs font-medium text-[#3E2723] mb-1">
-              Ngày hoàn thành thực tế *
+              Ngày hoàn thành thực tế (dd/mm/yyyy) *
             </label>
-            <input
+            <VietnameseDateInput
               id="actual-completed-date"
-              type="date"
               required
               value={actualDate}
-              onChange={(e) => setActualDate(e.target.value)}
-              className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+              onChange={setActualDate}
+              onValidityChange={(err) => {
+                setDateError(err);
+                if (!err) setSubmitError('');
+              }}
+              ariaLabel="Ngày hoàn thành thực tế"
             />
+            {submitError && <p className="mt-1 text-xs text-[#DC2626] font-medium">{submitError}</p>}
           </div>
           <div className="flex items-center justify-end gap-2.5">
             <button
@@ -609,7 +645,8 @@ export const ExamReminderModal: React.FC<{
 }> = ({ open, editingReminder, examTasks = [], onSave, onClose }) => {
   const [title, setTitle] = useState('');
   const [examFormat, setExamFormat] = useState('Trắc nghiệm trực tuyến');
-  const [examDate, setExamDate] = useState(formatIsoDateLocal(new Date()));
+  const [examDate, setExamDate] = useState(() => getVietnamTodayIso());
+  const [examDateError, setExamDateError] = useState<string | null>(null);
   const [startTime, setStartTime] = useState('07:30');
   const [endTime, setEndTime] = useState('');
   const [location, setLocation] = useState('');
@@ -622,7 +659,8 @@ export const ExamReminderModal: React.FC<{
     if (open) {
       setTitle(editingReminder?.title || '');
       setExamFormat(editingReminder?.examFormat || 'Trắc nghiệm trực tuyến');
-      setExamDate(editingReminder?.examDate || formatIsoDateLocal(new Date()));
+      setExamDate(editingReminder?.examDate || getVietnamTodayIso());
+      setExamDateError(null);
       setStartTime(editingReminder?.startTime || '07:30');
       setEndTime(editingReminder?.endTime || '');
       setLocation(editingReminder?.location || '');
@@ -641,8 +679,12 @@ export const ExamReminderModal: React.FC<{
       setError('Vui lòng nhập tên kỳ thi / môn thi hoặc nội dung tổ chức thi, coi thi.');
       return;
     }
-    if (!examDate || !startTime) {
-      setError('Vui lòng chọn ngày thi và giờ bắt đầu.');
+    if (examDateError || !examDate || !isValidIsoCalendarDate(examDate)) {
+      setError(examDateError || 'Vui lòng nhập ngày thi hợp lệ theo định dạng dd/mm/yyyy.');
+      return;
+    }
+    if (!startTime) {
+      setError('Vui lòng chọn giờ bắt đầu.');
       return;
     }
     if (endTime && endTime <= startTime) {
@@ -740,15 +782,16 @@ export const ExamReminderModal: React.FC<{
             <div>
               <label htmlFor="rem-date" className="block text-xs font-medium text-[#3E2723] mb-1">
                 <span className="inline-flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5" /> Ngày thi *
+                  <Calendar className="w-3.5 h-3.5" /> Ngày thi (dd/mm/yyyy) *
                 </span>
               </label>
-              <input
+              <VietnameseDateInput
                 id="rem-date"
-                type="date"
+                required
                 value={examDate}
-                onChange={(e) => setExamDate(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+                onChange={setExamDate}
+                onValidityChange={setExamDateError}
+                ariaLabel="Ngày thi"
               />
             </div>
             <div>
@@ -1057,6 +1100,524 @@ export const ExamReminderDetailModal: React.FC<{
   );
 };
 
+/* 6c. Inspection Reminder Create / Edit Modal */
+export const InspectionReminderModal: React.FC<{
+  open: boolean;
+  editingReminder: InspectionReminder | null;
+  inspectionTasks?: WorkTask[];
+  onSave: (data: {
+    title: string;
+    content: string;
+    inspectionDate: string;
+    startTime: string;
+    endTime: string;
+    location: string;
+    inspectedUnit: string;
+    participants: string;
+    notes: string;
+    linkedTaskId: string;
+  }) => void;
+  onClose: () => void;
+}> = ({ open, editingReminder, inspectionTasks = [], onSave, onClose }) => {
+  const [title, setTitle] = useState('');
+  const [content, setContent] = useState('');
+  const [inspectionDate, setInspectionDate] = useState(() => getVietnamTodayIso());
+  const [inspectionDateError, setInspectionDateError] = useState<string | null>(null);
+  const [startTime, setStartTime] = useState('08:00');
+  const [endTime, setEndTime] = useState('');
+  const [location, setLocation] = useState('');
+  const [inspectedUnit, setInspectedUnit] = useState('');
+  const [participants, setParticipants] = useState('');
+  const [notes, setNotes] = useState('');
+  const [linkedTaskId, setLinkedTaskId] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (open) {
+      setTitle(editingReminder?.title || '');
+      setContent(editingReminder?.content || '');
+      setInspectionDate(editingReminder?.inspectionDate || getVietnamTodayIso());
+      setInspectionDateError(null);
+      setStartTime(editingReminder?.startTime || '08:00');
+      setEndTime(editingReminder?.endTime || '');
+      setLocation(editingReminder?.location || '');
+      setInspectedUnit(editingReminder?.inspectedUnit || '');
+      setParticipants(editingReminder?.participants || '');
+      setNotes(editingReminder?.notes || '');
+      setLinkedTaskId(editingReminder?.linkedTaskId || '');
+      setError('');
+    }
+  }, [open, editingReminder]);
+
+  if (!open) return null;
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) {
+      setError('Vui lòng nhập tên cuộc thanh tra / kiểm tra.');
+      return;
+    }
+    if (inspectionDateError || !inspectionDate || !isValidIsoCalendarDate(inspectionDate)) {
+      setError(
+        inspectionDateError || 'Vui lòng nhập ngày thực hiện hợp lệ theo định dạng dd/mm/yyyy.'
+      );
+      return;
+    }
+    if (!startTime) {
+      setError('Vui lòng chọn giờ bắt đầu.');
+      return;
+    }
+    if (endTime && endTime <= startTime) {
+      setError('Giờ kết thúc phải sau giờ bắt đầu.');
+      return;
+    }
+    onSave({
+      title,
+      content,
+      inspectionDate,
+      startTime,
+      endTime,
+      location,
+      inspectedUnit,
+      participants,
+      notes,
+      linkedTaskId,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inspect-rem-modal-title"
+        className="w-full max-w-lg bg-white border border-[#DCD8CF] rounded-xl p-6 space-y-4 shadow-xl max-h-[92vh] overflow-y-auto"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-[#EFECE6] pb-3">
+          <div>
+            <h3 id="inspect-rem-modal-title" className="font-display text-base font-semibold text-[#3E2723]">
+              {editingReminder ? 'Chỉnh sửa lịch thanh tra' : 'Thêm lịch thanh tra'}
+            </h3>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Hệ thống tự động hiển thị thông báo nhắc lịch trên thanh tiêu đề trước giờ thanh tra 24 giờ.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng biểu mẫu lịch thanh tra"
+            className="p-1 rounded-md text-[#78716C] hover:bg-[#F1F0EC]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label htmlFor="insp-rem-title" className="block text-xs font-medium text-[#3E2723] mb-1">
+              Tên cuộc thanh tra / kiểm tra *
+            </label>
+            <input
+              id="insp-rem-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Ví dụ: Kiểm tra công tác coi thi học kỳ I"
+              className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="insp-rem-content" className="block text-xs font-medium text-[#3E2723] mb-1">
+              Nội dung thanh tra
+            </label>
+            <textarea
+              id="insp-rem-content"
+              rows={2}
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="Nội dung, phạm vi, hồ sơ cần kiểm tra..."
+              className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="insp-rem-date" className="block text-xs font-medium text-[#3E2723] mb-1">
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" /> Ngày thực hiện (dd/mm/yyyy) *
+                </span>
+              </label>
+              <VietnameseDateInput
+                id="insp-rem-date"
+                required
+                value={inspectionDate}
+                onChange={setInspectionDate}
+                onValidityChange={setInspectionDateError}
+                ariaLabel="Ngày thực hiện thanh tra"
+              />
+            </div>
+            <div>
+              <label htmlFor="insp-rem-time" className="block text-xs font-medium text-[#3E2723] mb-1">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" /> Giờ bắt đầu *
+                </span>
+              </label>
+              <input
+                id="insp-rem-time"
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+              />
+            </div>
+            <div>
+              <label htmlFor="insp-rem-end-time" className="block text-xs font-medium text-[#3E2723] mb-1">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" /> Giờ kết thúc
+                </span>
+              </label>
+              <input
+                id="insp-rem-end-time"
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="insp-rem-location" className="block text-xs font-medium text-[#3E2723] mb-1">
+                Địa điểm
+              </label>
+              <input
+                id="insp-rem-location"
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="Ví dụ: Giảng đường A1 / Bộ môn..."
+                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+              />
+            </div>
+            <div>
+              <label htmlFor="insp-rem-unit" className="block text-xs font-medium text-[#3E2723] mb-1">
+                Đơn vị / đối tượng được thanh tra
+              </label>
+              <input
+                id="insp-rem-unit"
+                type="text"
+                value={inspectedUnit}
+                onChange={(e) => setInspectedUnit(e.target.value)}
+                placeholder="Ví dụ: Bộ môn Bào chế"
+                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label htmlFor="insp-rem-participants" className="block text-xs font-medium text-[#3E2723] mb-1">
+                Thành phần tham gia
+              </label>
+              <input
+                id="insp-rem-participants"
+                type="text"
+                value={participants}
+                onChange={(e) => setParticipants(e.target.value)}
+                placeholder="Ví dụ: Tổ Thanh tra nội bộ"
+                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+              />
+            </div>
+            <div>
+              <label htmlFor="insp-rem-linked-task" className="block text-xs font-medium text-[#3E2723] mb-1">
+                Liên kết công việc Thanh tra (tùy chọn)
+              </label>
+              <select
+                id="insp-rem-linked-task"
+                value={linkedTaskId}
+                onChange={(e) => setLinkedTaskId(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg bg-white focus:outline-none focus:border-[#B8860B]"
+              >
+                <option value="">-- Không liên kết công việc --</option>
+                {inspectionTasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    [{t.code}] {t.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="insp-rem-notes" className="block text-xs font-medium text-[#3E2723] mb-1">
+              Ghi chú
+            </label>
+            <textarea
+              id="insp-rem-notes"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Ghi chú biên bản, tài liệu chuẩn bị..."
+              className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+            />
+          </div>
+
+          {error && <p className="text-xs text-[#DC2626] font-medium">{error}</p>}
+
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-medium bg-[#730202] text-white rounded-lg hover:bg-[#560101]"
+            >
+              {editingReminder ? 'Cập nhật lịch thanh tra' : 'Lưu lịch thanh tra'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+/* 6d. Inspection Reminder Detail Modal */
+export const InspectionReminderDetailModal: React.FC<{
+  reminder: InspectionReminder | null;
+  linkedTask?: WorkTask | null;
+  now: Date;
+  onClose: () => void;
+  onEdit: (rem: InspectionReminder) => void;
+  onToggleCompleted: (id: string) => void;
+  onCancel: (rem: InspectionReminder) => void;
+  onDelete: (rem: InspectionReminder) => void;
+  onOpenLinkedTask?: (taskId: string) => void;
+}> = ({
+  reminder,
+  linkedTask,
+  now,
+  onClose,
+  onEdit,
+  onToggleCompleted,
+  onCancel,
+  onDelete,
+  onOpenLinkedTask,
+}) => {
+  if (!reminder) return null;
+  const ev = evaluateInspectionReminder(reminder, now);
+
+  const statusText = reminder.cancelled
+    ? 'Đã hủy lịch'
+    : reminder.completed
+    ? 'Đã hoàn thành'
+    : ev.isWithin24hWindow
+    ? `Nhắc trước 24h (${ev.remainingLabel})`
+    : ev.isPast
+    ? 'Đã diễn ra'
+    : `Sắp diễn ra (${ev.remainingLabel})`;
+
+  const statusClass = reminder.cancelled
+    ? 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]'
+    : reminder.completed
+    ? 'bg-[#F0FDF4] text-[#15803D] border-[#BBF7D0]'
+    : ev.isWithin24hWindow
+    ? 'bg-[#FEF2F2] text-[#DC2626] border-[#FCA5A5]'
+    : 'bg-[#F8F7F4] text-[#3E2723] border-[#DCD8CF]';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="inspect-detail-title"
+        className="w-full max-w-xl bg-white border border-[#DCD8CF] rounded-xl p-6 space-y-4 shadow-xl max-h-[92vh] overflow-y-auto"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-[#EFECE6] pb-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <BellRing className="w-4 h-4 text-[#730202] shrink-0" />
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#FEF2F2] border border-[#FECACA] text-[#730202]">
+                Lịch thanh tra
+              </span>
+              <span className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold border rounded ${statusClass}`}>
+                {statusText}
+              </span>
+            </div>
+            <h3 id="inspect-detail-title" className="font-display text-base font-bold text-[#3E2723]">
+              {reminder.title}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng chi tiết lịch thanh tra"
+            className="p-1 rounded-md text-[#78716C] hover:bg-[#F1F0EC]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#FAF9F6] border border-[#E2E1DC] rounded-lg p-3.5 text-xs">
+          <div>
+            <span className="text-[#64748B] block">Ngày thực hiện</span>
+            <span className="font-mono font-semibold text-[#3E2723] tabular-nums">
+              {formatDisplayDate(reminder.inspectionDate)}
+            </span>
+          </div>
+          <div>
+            <span className="text-[#64748B] block">Thời gian</span>
+            <span className="font-mono font-semibold text-[#3E2723] tabular-nums">
+              {reminder.endTime ? `${reminder.startTime} – ${reminder.endTime}` : reminder.startTime}
+            </span>
+          </div>
+          <div className={reminder.inspectedUnit ? '' : 'sm:col-span-2'}>
+            <span className="text-[#64748B] block">Địa điểm</span>
+            <span className="font-medium text-[#231F1D] inline-flex items-center gap-1.5 mt-0.5">
+              <MapPin className="w-3.5 h-3.5 text-[#78716C] shrink-0" />
+              <span>{reminder.location || 'Chưa cập nhật địa điểm'}</span>
+            </span>
+          </div>
+          {reminder.inspectedUnit && (
+            <div>
+              <span className="text-[#64748B] block">Đơn vị / Đối tượng được thanh tra</span>
+              <span className="font-medium text-[#231F1D] inline-flex items-center gap-1.5 mt-0.5">
+                <Building2 className="w-3.5 h-3.5 text-[#78716C] shrink-0" />
+                <span>{reminder.inspectedUnit}</span>
+              </span>
+            </div>
+          )}
+          {reminder.participants && (
+            <div className="sm:col-span-2">
+              <span className="text-[#64748B] block">Thành phần tham gia</span>
+              <span className="font-medium text-[#231F1D] inline-flex items-center gap-1.5 mt-0.5">
+                <Users className="w-3.5 h-3.5 text-[#78716C] shrink-0" />
+                <span>{reminder.participants}</span>
+              </span>
+            </div>
+          )}
+          {reminder.content && (
+            <div className="sm:col-span-2 pt-2 border-t border-[#EFECE6]">
+              <span className="text-[#64748B] inline-flex items-center gap-1">
+                <FileText className="w-3.5 h-3.5" />
+                <span>Nội dung thanh tra</span>
+              </span>
+              <p className="text-[#231F1D] mt-0.5 leading-relaxed">{reminder.content}</p>
+            </div>
+          )}
+          {reminder.notes && (
+            <div className="sm:col-span-2 pt-2 border-t border-[#EFECE6]">
+              <span className="text-[#64748B] block">Ghi chú</span>
+              <p className="text-[#231F1D] mt-0.5 leading-relaxed">{reminder.notes}</p>
+            </div>
+          )}
+        </div>
+
+        {linkedTask && (
+          <div className="bg-[#FBF7EB] border border-[#EAD8A6] rounded-lg p-3 flex items-center justify-between gap-3">
+            <div className="min-w-0 text-xs">
+              <span className="text-[#78716C] flex items-center gap-1">
+                <Link2 className="w-3.5 h-3.5 text-[#B8860B]" />
+                <span>Công việc Thanh tra liên kết</span>
+              </span>
+              <p className="font-semibold text-[#3E2723] truncate mt-0.5">
+                <span className="font-mono text-[#6F4E37] mr-1">[{linkedTask.code}]</span>
+                {linkedTask.title}
+              </p>
+            </div>
+            {onOpenLinkedTask && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenLinkedTask(linkedTask.id);
+                }}
+                className="px-2.5 py-1.5 text-xs font-medium bg-white border border-[#D6D3CD] rounded-md text-[#3E2723] hover:bg-[#F6F5F2] whitespace-nowrap shrink-0"
+              >
+                Mở công việc
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="text-[11px] text-[#64748B] flex flex-wrap items-center justify-between gap-2 pt-1">
+          <span>
+            Nhắc tự động lúc:{' '}
+            <strong className="font-mono">{formatDisplayDateTime(ev.reminderTriggerTime.toISOString())}</strong>
+          </span>
+          {reminder.completed && reminder.completedAt && (
+            <span>Hoàn thành: {formatDisplayDateTime(reminder.completedAt)}</span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#EFECE6]">
+          <div className="flex flex-wrap items-center gap-2">
+            {!reminder.cancelled && (
+              <button
+                type="button"
+                onClick={() => onToggleCompleted(reminder.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg ${
+                  reminder.completed
+                    ? 'border border-[#D6D3CD] bg-white text-[#3E2723] hover:bg-[#F6F5F2]'
+                    : 'bg-[#15803D] text-white hover:bg-[#166534]'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{reminder.completed ? 'Mở lại lịch' : 'Đánh dấu đã hoàn thành'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onEdit(reminder)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Chỉnh sửa</span>
+            </button>
+            {!reminder.cancelled && (
+              <button
+                type="button"
+                onClick={() => exportInspectionReminderIcs(reminder)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#5C4033] hover:bg-[#F6F5F2]"
+              >
+                <CalendarPlus className="w-3.5 h-3.5" />
+                <span>Xuất .ics</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {!reminder.cancelled && !reminder.completed && (
+              <button
+                type="button"
+                onClick={() => onCancel(reminder)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#B45309] hover:bg-[#FFFBEB]"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Hủy lịch</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onDelete(reminder)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-[#FECACA] rounded-lg text-[#DC2626] hover:bg-red-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Xóa lịch</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* 7. Managed Year Create / Edit Modal */
 export const YearFormModal: React.FC<{
   open: boolean;
@@ -1081,10 +1642,12 @@ export const YearFormModal: React.FC<{
   ) => { ok: boolean; error?: string };
   onClose: () => void;
 }> = ({ open, editingYear, linkedTaskCount, onCreate, onUpdate, onClose }) => {
-  const nextDefaultYear = new Date().getFullYear() + 1;
+  const nextDefaultYear = getVietnamCurrentYear() + 1;
   const [name, setName] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [startDateError, setStartDateError] = useState<string | null>(null);
+  const [endDateError, setEndDateError] = useState<string | null>(null);
   const [status, setStatus] = useState<YearStatus>('Lập kế hoạch');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
@@ -1104,6 +1667,8 @@ export const YearFormModal: React.FC<{
       setStatus('Lập kế hoạch');
       setNotes('');
     }
+    setStartDateError(null);
+    setEndDateError(null);
     setError('');
   }, [open, editingYear, nextDefaultYear]);
 
@@ -1123,6 +1688,14 @@ export const YearFormModal: React.FC<{
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (startDateError) {
+      setError(startDateError);
+      return;
+    }
+    if (endDateError) {
+      setError(endDateError);
+      return;
+    }
     const res = editingYear
       ? onUpdate(editingYear.id, { name, startDate, endDate, status, notes })
       : onCreate({ name, startDate, endDate, status, notes });
@@ -1206,26 +1779,28 @@ export const YearFormModal: React.FC<{
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="year-start-input" className="block text-xs font-medium text-[#3E2723] mb-1">
-                Ngày bắt đầu *
+                Ngày bắt đầu (dd/mm/yyyy) *
               </label>
-              <input
+              <VietnameseDateInput
                 id="year-start-input"
-                type="date"
+                required
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+                onChange={setStartDate}
+                onValidityChange={setStartDateError}
+                ariaLabel="Ngày bắt đầu năm"
               />
             </div>
             <div>
               <label htmlFor="year-end-input" className="block text-xs font-medium text-[#3E2723] mb-1">
-                Ngày kết thúc *
+                Ngày kết thúc (dd/mm/yyyy) *
               </label>
-              <input
+              <VietnameseDateInput
                 id="year-end-input"
-                type="date"
+                required
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="w-full px-3 py-2 text-xs border border-[#D6D3CD] rounded-lg focus:outline-none focus:border-[#B8860B]"
+                onChange={setEndDate}
+                onValidityChange={setEndDateError}
+                ariaLabel="Ngày kết thúc năm"
               />
             </div>
           </div>

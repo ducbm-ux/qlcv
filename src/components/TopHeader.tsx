@@ -15,16 +15,17 @@ import {
   AlertCircle,
   AlertTriangle,
   Clock,
-  ChevronLeft,
-  ChevronRight,
+  RefreshCw,
   Settings,
+  ShieldAlert,
+  WifiOff,
 } from 'lucide-react';
 import { useWork } from '../context/WorkContext';
 import {
   formatDisplayDate,
   formatDisplayDateTime,
-  formatHeaderExamReminderText,
-  getActiveHeaderExamReminders,
+  getUnifiedActiveHeaderReminders,
+  getVietnamTodayIso,
 } from '../utils/workRules';
 import { SystemYearFilter } from './SystemYearFilter';
 
@@ -50,47 +51,43 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     markAllNotificationsRead,
     openTaskDetail,
     openExamReminderDetail,
+    openInspectionReminderDetail,
     authUser,
     authError,
     cloudSyncStatus,
+    lastSyncError,
+    syncConflicts,
     signInWithGoogle,
     signOutGoogle,
   } = useWork();
 
   const [bellOpen, setBellOpen] = useState(false);
-  const [bellTab, setBellTab] = useState<'active' | 'exam-history'>('active');
+  const [bellTab, setBellTab] = useState<'active' | 'reminder-history'>('active');
   const [accountOpen, setAccountOpen] = useState(false);
-  const [bannerIndex, setBannerIndex] = useState(0);
-  const [bannerPaused, setBannerPaused] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
   const accountRef = useRef<HTMLDivElement>(null);
 
-  const activeExamReminders = useMemo(
-    () => getActiveHeaderExamReminders(state.examReminders, nowTick),
-    [state.examReminders, nowTick]
+  const unifiedReminders = useMemo(
+    () =>
+      getUnifiedActiveHeaderReminders(
+        state.examReminders,
+        state.inspectionReminders || [],
+        nowTick
+      ),
+    [state.examReminders, state.inspectionReminders, nowTick]
   );
 
-  const savedExamHistoryLogs = useMemo(
+  const savedReminderHistoryLogs = useMemo(
     () =>
-      state.activityLogs.filter((l) => l.actionType.startsWith('EXAM_REMINDER_')).slice(0, 30),
+      state.activityLogs
+        .filter(
+          (l) =>
+            l.actionType.startsWith('EXAM_REMINDER_') ||
+            l.actionType.startsWith('INSPECTION_REMINDER_')
+        )
+        .slice(0, 30),
     [state.activityLogs]
   );
-
-  // Keep index valid when active list shrinks/updates
-  useEffect(() => {
-    if (bannerIndex >= activeExamReminders.length) {
-      setBannerIndex(0);
-    }
-  }, [activeExamReminders.length, bannerIndex]);
-
-  // Auto-cycle sequentially when multiple 24h exam reminders are active
-  useEffect(() => {
-    if (activeExamReminders.length <= 1 || bannerPaused) return;
-    const timer = setInterval(() => {
-      setBannerIndex((prev) => (prev + 1) % activeExamReminders.length);
-    }, 6000);
-    return () => clearInterval(timer);
-  }, [activeExamReminders.length, bannerPaused]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -105,11 +102,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const todayDisplay = formatDisplayDate(new Date().toISOString().slice(0, 10));
-  const currentBanner =
-    activeExamReminders.length > 0
-      ? activeExamReminders[bannerIndex % activeExamReminders.length]
-      : null;
+  const todayDisplay = formatDisplayDate(getVietnamTodayIso(nowTick));
 
   return (
     <header className="shrink-0 relative z-30 bg-white/95 backdrop-blur border-b border-[#E2E1DC] px-4 lg:px-6 py-2.5 no-print space-y-2">
@@ -126,7 +119,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </button>
           <div className="min-w-0">
             <h1 className="font-display text-xs sm:text-sm lg:text-base font-bold text-[#3E2723] leading-snug sm:truncate">
-              PERSONAL WORK MANAGEMENT – QUẢN LÝ CÔNG VIỆC CÁ NHÂN - BÙI MINH ĐỨC
+              QUẢN LÝ CÔNG VIỆC
             </h1>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#64748B] mt-0.5">
               <span className="font-mono tabular-nums">Hôm nay: {todayDisplay}</span>
@@ -215,14 +208,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setBellTab('exam-history')}
+                    onClick={() => setBellTab('reminder-history')}
                     className={`py-2 px-3 border-b-2 transition-colors ${
-                      bellTab === 'exam-history'
+                      bellTab === 'reminder-history'
                         ? 'border-[#B8860B] text-[#3E2723] bg-white'
                         : 'border-transparent text-[#64748B] hover:text-[#3E2723]'
                     }`}
                   >
-                    Lịch sử nhắc thi ({savedExamHistoryLogs.length})
+                    Lịch sử nhắc lịch ({savedReminderHistoryLogs.length})
                   </button>
                 </div>
 
@@ -230,7 +223,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <div className="max-h-96 overflow-y-auto divide-y divide-[#F1F0EC]">
                     {notifications.length === 0 ? (
                       <div className="p-6 text-center text-xs text-[#64748B]">
-                        Hiện không có công việc hoặc lịch thi nào cần nhắc nhở.
+                        Hiện không có công việc hoặc lịch nhắc nào cần chú ý.
                       </div>
                     ) : (
                       notifications.map((n) => (
@@ -246,6 +239,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                               } else {
                                 setActiveNav('exam-schedules');
                               }
+                            } else if (n.targetType === 'inspection') {
+                              if (n.reminderId) {
+                                openInspectionReminderDetail(n.reminderId);
+                              } else {
+                                setActiveNav('inspection-schedules');
+                              }
                             } else if (n.taskId) {
                               openTaskDetail(n.taskId);
                             }
@@ -257,6 +256,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           <span className="mt-0.5 shrink-0">
                             {n.category === 'exam_24h' ? (
                               <CalendarClock className="w-4 h-4 text-[#B8860B]" />
+                            ) : n.category === 'inspection_24h' ? (
+                              <ShieldAlert className="w-4 h-4 text-[#DC2626]" />
                             ) : n.category === 'overdue' ? (
                               <AlertCircle className="w-4 h-4 text-[#DC2626]" />
                             ) : (
@@ -277,12 +278,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </div>
                 ) : (
                   <div className="max-h-96 overflow-y-auto divide-y divide-[#F1F0EC]">
-                    {savedExamHistoryLogs.length === 0 ? (
+                    {savedReminderHistoryLogs.length === 0 ? (
                       <div className="p-6 text-center text-xs text-[#64748B]">
-                        Chưa có lịch sử thông báo nhắc lịch thi nào được lưu.
+                        Chưa có lịch sử thông báo nhắc lịch nào được lưu.
                       </div>
                     ) : (
-                      savedExamHistoryLogs.map((log) => (
+                      savedReminderHistoryLogs.map((log) => (
                         <div key={log.id} className="px-4 py-3 space-y-0.5">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-[#3E2723] leading-snug">
@@ -296,7 +297,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         </div>
                       ))
                     )}
-                    <div className="p-2.5 bg-[#FAF9F6] border-t border-[#EFECE6] text-center">
+                    <div className="p-2.5 bg-[#FAF9F6] border-t border-[#EFECE6] flex flex-wrap items-center justify-center gap-3">
                       <button
                         type="button"
                         onClick={() => {
@@ -305,7 +306,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         }}
                         className="text-xs font-medium text-[#5C4033] hover:underline"
                       >
-                        Mở phân hệ Lịch tổ chức thi, coi thi
+                        Lịch thi, coi thi
+                      </button>
+                      <span className="text-[#CBD5E1]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBellOpen(false);
+                          setActiveNav('inspection-schedules');
+                        }}
+                        className="text-xs font-medium text-[#730202] hover:underline"
+                      >
+                        Lịch thanh tra
                       </button>
                     </div>
                   </div>
@@ -338,10 +350,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               type="button"
               onClick={() => setAccountOpen((o) => !o)}
               aria-label="Tài khoản người dùng và đồng bộ"
+              data-testid="header-sync-status-button"
+              data-sync-status={cloudSyncStatus}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#DCD8CF] rounded-lg bg-[#F6F5F2] hover:bg-[#EAE7E0] text-[#3E2723] whitespace-nowrap shrink-0"
             >
-              {authUser ? (
+              {cloudSyncStatus === 'synced' ? (
                 <Cloud className="w-3.5 h-3.5 text-[#15803D]" />
+              ) : cloudSyncStatus === 'syncing' ? (
+                <RefreshCw className="w-3.5 h-3.5 text-[#B8860B] animate-spin" />
+              ) : cloudSyncStatus === 'pending' ? (
+                <Clock className="w-3.5 h-3.5 text-[#D97706]" />
+              ) : cloudSyncStatus === 'offline' ? (
+                <WifiOff className="w-3.5 h-3.5 text-[#D97706]" />
+              ) : cloudSyncStatus === 'error' ? (
+                <AlertCircle className="w-3.5 h-3.5 text-[#DC2626]" />
               ) : (
                 <CloudOff className="w-3.5 h-3.5 text-[#78716C]" />
               )}
@@ -361,15 +383,52 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   </p>
                   <p className="text-[11px] text-[#78716C] mt-1">
                     Trạng thái đồng bộ:{' '}
-                    {cloudSyncStatus === 'synced'
-                      ? 'Đã đồng bộ Cloud Firestore'
-                      : cloudSyncStatus === 'syncing'
-                      ? 'Đang đồng bộ...'
-                      : cloudSyncStatus === 'error'
-                      ? 'Lỗi đồng bộ'
-                      : 'Chế độ ngoại tuyến / Cục bộ'}
+                    <span
+                      data-testid="header-sync-status-label"
+                      className={`font-semibold ${
+                        cloudSyncStatus === 'synced'
+                          ? 'text-[#15803D]'
+                          : cloudSyncStatus === 'error'
+                          ? 'text-[#DC2626]'
+                          : cloudSyncStatus === 'offline' || cloudSyncStatus === 'pending'
+                          ? 'text-[#B45309]'
+                          : 'text-[#5C4033]'
+                      }`}
+                    >
+                      {cloudSyncStatus === 'synced'
+                        ? 'Đã đồng bộ Cloud Firestore'
+                        : cloudSyncStatus === 'syncing'
+                        ? 'Đang đồng bộ...'
+                        : cloudSyncStatus === 'pending'
+                        ? 'Đang chờ đồng bộ thay đổi cục bộ'
+                        : cloudSyncStatus === 'offline'
+                        ? 'Mất kết nối Internet (Lưu ngoại tuyến)'
+                        : cloudSyncStatus === 'error'
+                        ? 'Lỗi đồng bộ'
+                        : 'Chế độ cục bộ (Chưa đăng nhập)'}
+                    </span>
                   </p>
                 </div>
+                {authUser && (lastSyncError || syncConflicts.length > 0) && (
+                  <div className="p-2.5 rounded-lg bg-[#FFFBEB] border border-[#F59E0B] text-[11px] text-[#92400E] space-y-1">
+                    {lastSyncError && <p className="font-medium leading-snug">{lastSyncError}</p>}
+                    {syncConflicts.length > 0 && (
+                      <p className="leading-snug">
+                        Có {syncConflicts.length} xung đột đồng bộ đã được xử lý theo bản mới hơn.
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountOpen(false);
+                        setActiveNav('settings-cloud-sync');
+                      }}
+                      className="text-[11px] font-semibold text-[#730202] hover:underline"
+                    >
+                      Kiểm tra đồng bộ Cloud →
+                    </button>
+                  </div>
+                )}
                 {!authUser && authError && (
                   <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B] space-y-1.5">
                     <p className="font-semibold leading-snug">{authError.title}</p>
@@ -421,64 +480,46 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         </div>
       </div>
 
-      {/* Directly visible Exam Schedule 24h Text Reminder Banner on Header */}
-      {currentBanner && (
+      {/* Directly visible Unified 24h Text Reminder Banner on Header (ALL active Exam & Inspection schedules simultaneously) */}
+      {unifiedReminders.length > 0 && (
         <div
           role="region"
-          aria-label="Thông báo nhắc lịch tổ chức thi, coi thi trên thanh tiêu đề"
-          onMouseEnter={() => setBannerPaused(true)}
-          onMouseLeave={() => setBannerPaused(false)}
-          onFocus={() => setBannerPaused(true)}
-          onBlur={() => setBannerPaused(false)}
-          className="flex items-center justify-between gap-2 bg-[#FBF7EB] border border-[#D4AF37] rounded-lg px-3 py-1.5 text-xs text-[#730202]"
+          aria-label="Thông báo nhắc lịch tổ chức thi, coi thi và lịch thanh tra trên thanh tiêu đề"
+          data-testid="header-unified-reminders"
+          className="bg-[#FEF2F2] border border-[#FCA5A5] rounded-lg px-3 py-2 space-y-1.5"
         >
-          <button
-            type="button"
-            onClick={() => openExamReminderDetail(currentBanner.reminder.id)}
-            data-testid="header-exam-reminder-banner"
-            className="flex items-center gap-2 min-w-0 flex-1 text-left text-[#730202] hover:text-[#560101] group cursor-pointer"
-          >
-            <BellRing className="w-4 h-4 text-[#730202] shrink-0" />
-            <span className="font-semibold leading-snug text-[#730202] group-hover:underline break-words">
-              {formatHeaderExamReminderText(currentBanner.reminder)}
-            </span>
-            <span className="hidden sm:inline font-mono text-[11px] font-semibold text-[#730202] whitespace-nowrap shrink-0">
-              ({currentBanner.remainingLabel})
-            </span>
-          </button>
-
-          {activeExamReminders.length > 1 && (
-            <div className="flex items-center gap-1 shrink-0 pl-2 border-l border-[#EAD8A6]">
-              <button
-                type="button"
-                aria-label="Thông báo lịch thi trước"
-                onClick={() =>
-                  setBannerIndex(
-                    (prev) => (prev - 1 + activeExamReminders.length) % activeExamReminders.length
-                  )
-                }
-                className="p-1 rounded hover:bg-[#F3E8C8] text-[#5C4033]"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              <span
-                data-testid="header-exam-reminder-counter"
-                className="font-mono text-[11px] font-bold tabular-nums text-[#5C4033] px-1"
-              >
-                {(bannerIndex % activeExamReminders.length) + 1}/{activeExamReminders.length}
+          {unifiedReminders.map((item) => (
+            <button
+              key={`${item.kind}-${item.id}`}
+              type="button"
+              onClick={() =>
+                item.kind === 'exam'
+                  ? openExamReminderDetail(item.id)
+                  : openInspectionReminderDetail(item.id)
+              }
+              data-testid={`header-reminder-item-${item.kind}-${item.id}`}
+              className="w-full flex flex-wrap items-center gap-x-2 gap-y-1 text-left text-xs text-[#DC2626] hover:bg-[#FEE2E2]/70 rounded px-1.5 py-1 transition-colors cursor-pointer group"
+            >
+              <span className="inline-flex items-center gap-1.5 shrink-0">
+                <BellRing className="w-3.5 h-3.5 text-[#DC2626] shrink-0" />
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap ${
+                    item.kind === 'exam'
+                      ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#92400E]'
+                      : 'bg-white border-[#FCA5A5] text-[#991B1B]'
+                  }`}
+                >
+                  {item.typeLabel}
+                </span>
               </span>
-              <button
-                type="button"
-                aria-label="Thông báo lịch thi tiếp theo"
-                onClick={() =>
-                  setBannerIndex((prev) => (prev + 1) % activeExamReminders.length)
-                }
-                className="p-1 rounded hover:bg-[#F3E8C8] text-[#5C4033]"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+              <span className="font-semibold leading-snug text-[#DC2626] group-hover:underline break-words min-w-0 flex-1 basis-60">
+                {item.headerText}
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[#DC2626] whitespace-nowrap shrink-0">
+                ({item.remainingLabel})
+              </span>
+            </button>
+          ))}
         </div>
       )}
 

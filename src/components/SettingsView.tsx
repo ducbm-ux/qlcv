@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowRightLeft,
   Bell,
@@ -18,10 +19,12 @@ import {
   Eye,
   FileSpreadsheet,
   FolderPlus,
+  GitMerge,
   Layers,
   Lock,
   LogOut,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   SlidersHorizontal,
@@ -29,6 +32,8 @@ import {
   Trash2,
   Unlock,
   Upload,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { FIREBASE_PUBLIC_INFO } from '../firebase';
 import { useWork } from '../context/WorkContext';
@@ -39,6 +44,7 @@ import {
   SettingsSubSection,
   TaskViewMode,
   WorkDomain,
+  WorkTask,
   WorkTemplate,
 } from '../types/work';
 import {
@@ -46,11 +52,18 @@ import {
   canDeleteManagedYear,
   computeAnnualReportSummary,
   formatDisplayDate,
-  formatIsoDateLocal,
   generateUniqueDomainCode,
   getTaskManagementYear,
+  getVietnamTodayIso,
   sortManagedYearsNewestFirst,
 } from '../utils/workRules';
+import {
+  BackupRestoreMode,
+  buildBackupRestorePreview,
+  classifyExcelTaskDuplicates,
+  evaluateSparkQuotaStatus,
+  SPARK_REFERENCE_DAILY_LIMITS,
+} from '../utils/firebaseSync';
 import {
   downloadExcelTemplate,
   exportBackupJson,
@@ -86,15 +99,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
     restoreWorkspaceState,
     importTasksBatch,
     authUser,
+    isOnline,
+    hasPendingWrites,
     cloudSyncStatus,
+    lastSyncError,
+    syncConflicts,
+    sparkUsage,
+    hasPreSyncBackup,
     authError,
     domainAuthStatus,
     isCheckingAuthDomains,
     clearAuthError,
+    clearSyncConflicts,
     recheckAuthorizedDomains,
     signInWithGoogle,
     signOutGoogle,
     syncLocalToCloud,
+    restorePreSyncBackup,
     pushToast,
   } = useWork();
 
@@ -119,6 +140,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
   const [deleteTemplateTarget, setDeleteTemplateTarget] = useState<WorkTemplate | null>(null);
 
   const [pendingRestoreState, setPendingRestoreState] = useState<AppWorkspaceState | null>(null);
+  const [restoreMode, setRestoreMode] = useState<BackupRestoreMode>('merge');
+  const [pendingExcelTasks, setPendingExcelTasks] = useState<WorkTask[] | null>(null);
+  const [excelSkipDuplicates, setExcelSkipDuplicates] = useState<boolean>(true);
   const [importErrors, setImportErrors] = useState<string[]>([]);
   const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
 
@@ -208,6 +232,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
     }
   };
 
+  const backupPreview = useMemo(
+    () => (pendingRestoreState ? buildBackupRestorePreview(state, pendingRestoreState) : null),
+    [state, pendingRestoreState]
+  );
+
+  const excelDuplicateCheck = useMemo(
+    () => (pendingExcelTasks ? classifyExcelTaskDuplicates(pendingExcelTasks, state.tasks) : null),
+    [pendingExcelTasks, state.tasks]
+  );
+
+  const sparkQuotaStatus = useMemo(
+    () => evaluateSparkQuotaStatus(sparkUsage),
+    [sparkUsage]
+  );
+
   const handleRestoreFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -218,6 +257,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
       pushToast('error', res.error || 'Tệp sao lưu không hợp lệ.');
       return;
     }
+    setRestoreMode('merge');
     setPendingRestoreState(res.state);
   };
 
@@ -228,7 +268,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
     const res = await importTasksFromExcel(file, state.domains, state.tasks, state.taskCounters);
     setImportErrors(res.errors);
     if (res.imported.length > 0) {
-      await importTasksBatch(res.imported);
+      setExcelSkipDuplicates(true);
+      setPendingExcelTasks(res.imported);
     } else {
       pushToast('error', 'Không nhập được công việc nào từ tệp Excel.');
     }
@@ -239,7 +280,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
       state.tasks,
       state.domains,
       'ALL',
-      formatIsoDateLocal(new Date())
+      getVietnamTodayIso()
     );
     exportTasksToExcel(state.tasks, state.domains, summary, 'ALL', 'Toan_bo_du_lieu_PWM');
     pushToast('success', 'Đã xuất toàn bộ dữ liệu công việc ra tệp Excel.');
@@ -986,6 +1027,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-[#F0FDF4] border border-[#BBF7D0] text-[#15803D] rounded-lg">
+              Gói Firebase: {FIREBASE_PUBLIC_INFO.planLabel}
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono bg-[#FAF9F6] border border-[#E2E1DC] text-[#5C4033] rounded-lg">
+              DB: {FIREBASE_PUBLIC_INFO.firestoreDatabaseId}
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="bg-[#FAF9F6] border border-[#E2E1DC] rounded-lg p-3.5 text-xs space-y-1.5">
               <p className="font-semibold text-[#3E2723]">Trạng thái kết nối</p>
@@ -997,15 +1047,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
                     : 'Chưa đăng nhập (đang lưu cục bộ)'}
                 </strong>
               </p>
+              {authUser && (
+                <p className="font-mono text-[11px] text-[#64748B] break-all">
+                  UID: {authUser.uid}
+                </p>
+              )}
               <p className="text-[#64748B]">
                 Đồng bộ:{' '}
-                {cloudSyncStatus === 'synced'
-                  ? 'Đã đồng bộ thời gian thực'
-                  : cloudSyncStatus === 'syncing'
-                  ? 'Đang đồng bộ...'
-                  : cloudSyncStatus === 'error'
-                  ? 'Có lỗi đồng bộ'
-                  : 'Sẵn sàng khi đăng nhập'}
+                <strong
+                  data-testid="settings-cloud-sync-status"
+                  className={
+                    cloudSyncStatus === 'synced'
+                      ? 'text-[#15803D]'
+                      : cloudSyncStatus === 'error'
+                      ? 'text-[#DC2626]'
+                      : cloudSyncStatus === 'offline' || cloudSyncStatus === 'pending'
+                      ? 'text-[#B45309]'
+                      : 'text-[#5C4033]'
+                  }
+                >
+                  {cloudSyncStatus === 'synced'
+                    ? 'Đã đồng bộ thời gian thực'
+                    : cloudSyncStatus === 'syncing'
+                    ? 'Đang đồng bộ...'
+                    : cloudSyncStatus === 'pending'
+                    ? 'Đang chờ đồng bộ các thay đổi cục bộ'
+                    : cloudSyncStatus === 'offline'
+                    ? 'Mất kết nối Internet (Đang lưu ngoại tuyến IndexedDB)'
+                    : cloudSyncStatus === 'error'
+                    ? 'Có lỗi đồng bộ'
+                    : 'Sẵn sàng khi đăng nhập Google'}
+                </strong>
+              </p>
+              <p className="text-[11px] text-[#78716C]">
+                Mạng thiết bị: {isOnline ? 'Trực tuyến' : 'Ngoại tuyến'}
+                {hasPendingWrites ? ' · Có thay đổi cục bộ chờ đẩy lên Cloud' : ''}
               </p>
             </div>
 
@@ -1182,6 +1258,141 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
             </div>
           )}
 
+          {!isOnline && (
+            <div
+              role="status"
+              data-testid="offline-sync-banner"
+              className="bg-[#FFFBEB] border border-[#F59E0B] rounded-lg p-3 text-xs text-[#92400E] flex items-center gap-2"
+            >
+              <WifiOff className="w-4 h-4 text-[#D97706] shrink-0" />
+              <span>
+                Thiết bị đang mất kết nối Internet. Bạn vẫn có thể tạo, sửa công việc và lịch thi bình thường; bộ nhớ đệm IndexedDB và localStorage sẽ tự động đồng bộ khi có mạng trở lại.
+              </span>
+            </div>
+          )}
+
+          {lastSyncError && (
+            <div
+              role="alert"
+              data-testid="cloud-sync-error-banner"
+              className="bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3 text-xs text-[#991B1B]"
+            >
+              <p className="font-semibold">Thông báo đồng bộ Cloud Firestore:</p>
+              <p className="mt-0.5 leading-relaxed">{lastSyncError}</p>
+            </div>
+          )}
+
+          {syncConflicts.length > 0 && (
+            <div
+              data-testid="sync-conflicts-banner"
+              className="bg-[#FFFBEB] border border-[#F59E0B] rounded-lg p-3.5 text-xs text-[#92400E] space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <GitMerge className="w-3.5 h-3.5" />
+                  <span>Đã tự động xử lý {syncConflicts.length} xung đột đồng bộ giữa các thiết bị (ưu tiên bản cập nhật mới hơn):</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={clearSyncConflicts}
+                  className="text-[11px] font-medium underline hover:text-[#78350F]"
+                >
+                  Đã hiểu
+                </button>
+              </div>
+              <ul className="space-y-1 text-[11px]">
+                {syncConflicts.slice(0, 5).map((c) => (
+                  <li key={`${c.entityType}-${c.id}-${c.cloudUpdatedAt}`}>
+                    • <strong>{c.title}</strong> ({c.entityType}) —{' '}
+                    {c.resolution === 'kept_cloud_newer'
+                      ? 'Giữ dữ liệu mới hơn trên Cloud'
+                      : 'Giữ dữ liệu mới hơn trên thiết bị hiện tại'}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Spark Free Quota & Cost Control */}
+          <div
+            data-testid="spark-quota-panel"
+            className="bg-[#FAF9F6] border border-[#E2E1DC] rounded-xl p-4 space-y-3 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#B8860B]" />
+                <span className="font-semibold text-[#3E2723]">
+                  Kiểm soát hạn mức gói Spark miễn phí (Ước tính trên thiết bị hôm nay:{' '}
+                  {formatDisplayDate(sparkUsage.date)})
+                </span>
+              </div>
+              <span
+                className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${
+                  sparkQuotaStatus.level === 'critical'
+                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                    : sparkQuotaStatus.level === 'warning'
+                    ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#B45309]'
+                    : 'bg-[#F0FDF4] border-[#BBF7D0] text-[#15803D]'
+                }`}
+              >
+                {sparkQuotaStatus.level === 'critical'
+                  ? 'Cần kiểm tra hạn mức'
+                  : sparkQuotaStatus.level === 'warning'
+                  ? 'Đang tăng'
+                  : 'An toàn trong gói Spark'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 font-mono tabular-nums">
+              <div className="bg-white border border-[#E2E1DC] rounded-lg p-2.5">
+                <p className="text-[11px] text-[#64748B]">Reads ước tính</p>
+                <p className="text-sm font-bold text-[#3E2723]">
+                  {sparkUsage.reads.toLocaleString('vi-VN')} / {SPARK_REFERENCE_DAILY_LIMITS.reads.toLocaleString('vi-VN')}
+                </p>
+                <p className="text-[10px] text-[#78716C]">{sparkQuotaStatus.readPercent}% mốc tham chiếu</p>
+              </div>
+              <div className="bg-white border border-[#E2E1DC] rounded-lg p-2.5">
+                <p className="text-[11px] text-[#64748B]">Writes ước tính</p>
+                <p className="text-sm font-bold text-[#3E2723]">
+                  {sparkUsage.writes.toLocaleString('vi-VN')} / {SPARK_REFERENCE_DAILY_LIMITS.writes.toLocaleString('vi-VN')}
+                </p>
+                <p className="text-[10px] text-[#78716C]">{sparkQuotaStatus.writePercent}% mốc tham chiếu</p>
+              </div>
+              <div className="bg-white border border-[#E2E1DC] rounded-lg p-2.5">
+                <p className="text-[11px] text-[#64748B]">Deletes ước tính</p>
+                <p className="text-sm font-bold text-[#3E2723]">
+                  {sparkUsage.deletes.toLocaleString('vi-VN')} / {SPARK_REFERENCE_DAILY_LIMITS.deletes.toLocaleString('vi-VN')}
+                </p>
+                <p className="text-[10px] text-[#78716C]">{sparkQuotaStatus.deletePercent}% mốc tham chiếu</p>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-[#57534E] leading-relaxed">
+              {sparkQuotaStatus.message} Ứng dụng bật bộ nhớ đệm IndexedDB đa tab để giảm đọc lặp, bỏ qua ghi khi dữ liệu không thay đổi và chỉ dùng Firebase Authentication + Cloud Firestore (không dùng Cloud Functions, Cloud Storage hay dịch vụ yêu cầu nâng cấp Blaze). Hạn mức miễn phí thực tế theo gói Spark được quản lý trực tiếp trên Firebase Console.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              <a
+                href={FIREBASE_PUBLIC_INFO.consoleUsageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#5C4033] hover:underline"
+              >
+                <span>Mở Firebase Usage &amp; Billing</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+              <a
+                href={FIREBASE_PUBLIC_INFO.consoleFirestoreUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#5C4033] hover:underline"
+              >
+                <span>Mở dữ liệu Cloud Firestore</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+
           <div className="flex flex-wrap gap-2.5">
             {!authUser ? (
               <button
@@ -1196,7 +1407,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
                 <button
                   type="button"
                   onClick={syncLocalToCloud}
-                  className="px-4 py-2 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723]"
+                  disabled={!isOnline}
+                  className="px-4 py-2 text-xs font-medium bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723] disabled:opacity-50"
                 >
                   Đẩy dữ liệu hiện tại lên Cloud
                 </button>
@@ -1209,6 +1421,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
                   <span>Đăng xuất Google</span>
                 </button>
               </>
+            )}
+
+            {hasPreSyncBackup && (
+              <button
+                type="button"
+                onClick={restorePreSyncBackup}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-[#B8860B] text-[#9A6F04] bg-[#FBF7EB] rounded-lg hover:bg-[#F5E9C8]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Khôi phục bản cục bộ trước khi đồng bộ</span>
+              </button>
             )}
           </div>
       </section>
@@ -1235,16 +1458,246 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section = 'settings-
         onClose={() => setDeleteDomainTarget(null)}
       />
 
-      <ConfirmModal
-        open={Boolean(pendingRestoreState)}
-        title="Xác nhận khôi phục và ghi đè dữ liệu"
-        message={`Tệp sao lưu chứa ${pendingRestoreState?.tasks.length || 0} công việc và ${pendingRestoreState?.domains.length || 0} mảng công việc. Khôi phục sẽ thay thế toàn bộ dữ liệu hiện tại. Bạn có chắc chắn tiếp tục?`}
-        confirmLabel="Xác nhận khôi phục"
-        onConfirm={() => {
-          if (pendingRestoreState) restoreWorkspaceState(pendingRestoreState);
-        }}
-        onClose={() => setPendingRestoreState(null)}
-      />
+      {pendingRestoreState && backupPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="backup-restore-preview-modal"
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-[#E2E1DC] rounded-xl max-w-xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#3E2723]">
+                  Xem trước &amp; Kiểm tra trùng lặp bản sao lưu (.json)
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Kiểm tra số lượng bản ghi và chọn cách khôi phục an toàn trước khi áp dụng vào dữ liệu hiện tại.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingRestoreState(null)}
+                aria-label="Đóng cửa sổ xem trước khôi phục"
+                className="p-1 text-[#78716C] hover:text-[#3E2723]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs font-mono tabular-nums">
+              <div className="p-2.5 rounded-lg bg-[#FAF9F6] border border-[#E2E1DC]">
+                <p className="text-[11px] text-[#64748B]">Tổng trong file</p>
+                <p className="font-bold text-[#3E2723]">{backupPreview.totalInBackup.tasks} công việc</p>
+                <p className="text-[10px] text-[#78716C]">
+                  {backupPreview.totalInBackup.domains} mảng · {backupPreview.totalInBackup.reminders} lịch thi ·{' '}
+                  {backupPreview.totalInBackup.inspectionReminders} lịch thanh tra
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0]">
+                <p className="text-[11px] text-[#15803D]">Công việc mới chưa có</p>
+                <p className="font-bold text-[#15803D]">{backupPreview.newTaskCount}</p>
+                <p className="text-[10px] text-[#166534]">
+                  +{backupPreview.newDomainCount} mảng · +{backupPreview.newReminderCount} lịch thi · +
+                  {backupPreview.newInspectionReminderCount} lịch thanh tra
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#FFFBEB] border border-[#F59E0B]">
+                <p className="text-[11px] text-[#B45309]">Bản ghi trùng ID / Mã CV</p>
+                <p className="font-bold text-[#B45309]">
+                  {backupPreview.duplicateTaskIds + backupPreview.duplicateTaskCodes}
+                </p>
+                <p className="text-[10px] text-[#92400E]">
+                  File mới hơn: {backupPreview.newerInBackupTaskCount} · Hiện tại mới hơn: {backupPreview.newerInCurrentTaskCount}
+                </p>
+              </div>
+            </div>
+
+            {backupPreview.sampleDuplicateCodes.length > 0 && (
+              <p className="text-[11px] text-[#57534E]">
+                Mã công việc trùng phát hiện:{' '}
+                <span className="font-mono font-semibold text-[#5C4033]">
+                  {backupPreview.sampleDuplicateCodes.join(', ')}
+                </span>
+              </p>
+            )}
+
+            <div className="space-y-2 text-xs">
+              <p className="font-semibold text-[#3E2723]">Chọn phương thức khôi phục:</p>
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-[#E2E1DC] bg-[#FAF9F6] cursor-pointer">
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreMode === 'merge'}
+                  onChange={() => setRestoreMode('merge')}
+                  className="mt-0.5"
+                />
+                <div>
+                  <span className="font-semibold text-[#3E2723]">
+                    Gộp thông minh (Khuyến nghị)
+                  </span>
+                  <p className="text-[11px] text-[#64748B]">
+                    Thêm bản ghi mới và chỉ cập nhật bản ghi trùng nếu bản trong file mới hơn; không ghi đè dữ liệu mới hơn hiện có.
+                  </p>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-[#E2E1DC] cursor-pointer">
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreMode === 'add_only'}
+                  onChange={() => setRestoreMode('add_only')}
+                  className="mt-0.5"
+                />
+                <div>
+                  <span className="font-semibold text-[#3E2723]">
+                    Chỉ thêm dữ liệu mới chưa có (Không sửa dữ liệu hiện tại)
+                  </span>
+                  <p className="text-[11px] text-[#64748B]">
+                    Giữ nguyên 100% các mục đã tồn tại theo ID và Mã công việc, chỉ bổ sung các mục mới.
+                  </p>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2]/50 cursor-pointer">
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreMode === 'replace'}
+                  onChange={() => setRestoreMode('replace')}
+                  className="mt-0.5"
+                />
+                <div>
+                  <span className="font-semibold text-[#991B1B]">
+                    Thay thế toàn bộ dữ liệu hiện tại bằng file sao lưu
+                  </span>
+                  <p className="text-[11px] text-[#7F1D1D]">
+                    Chỉ dùng khi bạn muốn đưa toàn bộ không gian làm việc về đúng trạng thái của file sao lưu.
+                  </p>
+                </div>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#EFECE6]">
+              <button
+                type="button"
+                onClick={() => setPendingRestoreState(null)}
+                className="px-3.5 py-2 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-backup-restore-btn"
+                onClick={() => {
+                  restoreWorkspaceState(pendingRestoreState, restoreMode);
+                  setPendingRestoreState(null);
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-[#5C4033] text-white rounded-lg hover:bg-[#3E2723]"
+              >
+                Xác nhận khôi phục
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingExcelTasks && excelDuplicateCheck && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="excel-task-import-preview-modal"
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-[#E2E1DC] rounded-xl max-w-xl w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold text-[#3E2723]">
+                  Xem trước &amp; Kiểm tra trùng lặp nhập Excel (.xlsx)
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Đã đọc {pendingExcelTasks.length} công việc hợp lệ từ file. Kiểm tra trước khi cấp mã và lưu.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingExcelTasks(null)}
+                aria-label="Đóng xem trước Excel"
+                className="p-1 text-[#78716C] hover:text-[#3E2723]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 text-xs font-mono tabular-nums">
+              <div className="p-2.5 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0]">
+                <p className="text-[11px] text-[#15803D]">Công việc mới</p>
+                <p className="text-sm font-bold text-[#15803D]">{excelDuplicateCheck.uniqueTasks.length}</p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#FFFBEB] border border-[#F59E0B]">
+                <p className="text-[11px] text-[#B45309]">Trùng tên + mảng + ngày bắt đầu</p>
+                <p className="text-sm font-bold text-[#B45309]">{excelDuplicateCheck.duplicateTasks.length}</p>
+              </div>
+            </div>
+
+            {excelDuplicateCheck.duplicateTasks.length > 0 && (
+              <label className="flex items-center gap-2 text-xs text-[#3E2723] bg-[#FAF9F6] border border-[#E2E1DC] rounded-lg p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={excelSkipDuplicates}
+                  onChange={(e) => setExcelSkipDuplicates(e.target.checked)}
+                />
+                <span>
+                  Bỏ qua {excelDuplicateCheck.duplicateTasks.length} công việc trùng lặp khi nhập
+                </span>
+              </label>
+            )}
+
+            <div className="border border-[#E2E1DC] rounded-lg divide-y divide-[#EFECE6] max-h-48 overflow-y-auto text-xs">
+              {(excelSkipDuplicates ? excelDuplicateCheck.uniqueTasks : pendingExcelTasks)
+                .slice(0, 15)
+                .map((t, idx) => (
+                  <div key={`${t.id}-${idx}`} className="px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-medium text-[#231F1D] truncate">{t.title}</span>
+                    <span className="font-mono text-[11px] text-[#64748B] shrink-0">
+                      Năm {getTaskManagementYear(t)} · {formatDisplayDate(t.currentDueDate)}
+                    </span>
+                  </div>
+                ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#EFECE6]">
+              <button
+                type="button"
+                onClick={() => setPendingExcelTasks(null)}
+                className="px-3.5 py-2 text-xs font-medium border border-[#D6D3CD] rounded-lg text-[#3E2723] hover:bg-[#F6F5F2]"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                disabled={
+                  (excelSkipDuplicates ? excelDuplicateCheck.uniqueTasks : pendingExcelTasks)
+                    .length === 0
+                }
+                onClick={async () => {
+                  const chosen = excelSkipDuplicates
+                    ? excelDuplicateCheck.uniqueTasks
+                    : pendingExcelTasks;
+                  setPendingExcelTasks(null);
+                  if (chosen.length > 0) {
+                    await importTasksBatch(chosen);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-[#B8860B] text-white rounded-lg hover:bg-[#9A6F04] disabled:opacity-50"
+              >
+                Xác nhận nhập ({(excelSkipDuplicates ? excelDuplicateCheck.uniqueTasks : pendingExcelTasks).length} việc)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <YearFormModal
         open={yearModalOpen}

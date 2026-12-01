@@ -46,6 +46,7 @@ import {
   PauseTaskModal,
 } from './ActionModals';
 import { SaveAsTemplateModal } from './TemplateModals';
+import { VietnameseDateInput } from './VietnameseDateInput';
 
 interface TaskDetailModalProps {
   onEditTask: (taskId: string) => void;
@@ -109,6 +110,8 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ onEditTask }) 
   const [stDesc, setStDesc] = useState('');
   const [stStart, setStStart] = useState('');
   const [stDue, setStDue] = useState('');
+  const [stStartErr, setStStartErr] = useState<string | null>(null);
+  const [stDueErr, setStDueErr] = useState<string | null>(null);
   const [stPrio, setStPrio] = useState<PriorityLevel>('Trung bình');
   const [stSeq, setStSeq] = useState(true);
   const [stNotes, setStNotes] = useState('');
@@ -212,6 +215,14 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ onEditTask }) 
     e.preventDefault();
     if (!stTitle.trim()) {
       pushToast('error', 'Vui lòng nhập tên công đoạn.');
+      return;
+    }
+    if (stStartErr) {
+      pushToast('error', stStartErr);
+      return;
+    }
+    if (stDueErr) {
+      pushToast('error', stDueErr);
       return;
     }
     if (stStart && stDue && stDue < stStart) {
@@ -844,26 +855,28 @@ export const TaskDetailModal: React.FC<TaskDetailModalProps> = ({ onEditTask }) 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label htmlFor="new-stage-start" className="block text-xs font-medium text-[#3E2723] mb-1">
-                      Ngày bắt đầu
+                      Ngày bắt đầu (dd/mm/yyyy)
                     </label>
-                    <input
+                    <VietnameseDateInput
                       id="new-stage-start"
-                      type="date"
+                      compact
                       value={stStart}
-                      onChange={(e) => setStStart(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-[#D6D3CD] rounded-lg"
+                      onChange={setStStart}
+                      onValidityChange={setStStartErr}
+                      ariaLabel="Ngày bắt đầu công đoạn"
                     />
                   </div>
                   <div>
                     <label htmlFor="new-stage-due" className="block text-xs font-medium text-[#3E2723] mb-1">
-                      Hạn hoàn thành
+                      Hạn hoàn thành (dd/mm/yyyy)
                     </label>
-                    <input
+                    <VietnameseDateInput
                       id="new-stage-due"
-                      type="date"
+                      compact
                       value={stDue}
-                      onChange={(e) => setStDue(e.target.value)}
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-[#D6D3CD] rounded-lg"
+                      onChange={setStDue}
+                      onValidityChange={setStDueErr}
+                      ariaLabel="Hạn hoàn thành công đoạn"
                     />
                   </div>
                   <div className="flex items-end pb-1.5">

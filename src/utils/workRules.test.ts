@@ -14,27 +14,46 @@ import {
   deriveStatusFromProgress,
   doesDateMatchYearFilter,
   evaluateExamReminder,
+  evaluateInspectionReminder,
   filterExamReminders,
+  filterInspectionReminders,
   filterTasksByManagementYear,
   filterTasksForAnnualReport,
+  formatDisplayDate,
+  formatDisplayDateTime,
   formatHeaderExamReminderText,
+  formatHeaderInspectionReminderText,
+  generateSystemNotifications,
   getActiveHeaderExamReminders,
+  getActiveHeaderInspectionReminders,
   getDeadlineStatus,
   getEffectiveCreationYear,
   getExamScheduleBucket,
+  getInspectionScheduleBucket,
   getPeriodDateRange,
   getResumedStatusFromProgress,
   getTaskSnapshotForYear,
+  getUnifiedActiveHeaderReminders,
   getVietnamIsoDateFromTimestamp,
   getVietnamTodayIso,
   instantiateDraftStagesFromTemplate,
+  isValidIsoCalendarDate,
   isYearLocked,
+  parseVietnameseDateInput,
   recalculateDraftStagesForStartDate,
   resolveActiveDefaultYear,
   sortManagedYearsNewestFirst,
   validateYearInput,
 } from './workRules';
-import { ExamReminder, ManagedYear, WorkDomain, WorkStage, WorkTask, WorkTemplate } from '../types/work';
+import {
+  ExamReminder,
+  InspectionReminder,
+  ManagedYear,
+  WorkDomain,
+  WorkStage,
+  WorkTask,
+  WorkTemplate,
+} from '../types/work';
 
 function makeStage(overrides: Partial<WorkStage> = {}): WorkStage {
   return {
@@ -176,27 +195,27 @@ test('evaluateExamReminder triggers exactly inside 24h window and deduplicates v
     updatedAt: '2026-11-20T08:00:00.000Z',
   };
 
-  // Before 24h window (2026-11-27 07:00)
-  const before = evaluateExamReminder(reminder, new Date('2026-11-27T07:00:00'));
+  // Before 24h window (2026-11-27 07:00 UTC+7)
+  const before = evaluateExamReminder(reminder, new Date('2026-11-27T07:00:00+07:00'));
   assert.equal(before.isWithin24hWindow, false);
   assert.equal(before.shouldTrigger24hNotification, false);
 
-  // Inside 24h window (2026-11-27 07:30)
-  const inside = evaluateExamReminder(reminder, new Date('2026-11-27T07:30:00'));
+  // Inside 24h window (2026-11-27 07:30 UTC+7)
+  const inside = evaluateExamReminder(reminder, new Date('2026-11-27T07:30:00+07:00'));
   assert.equal(inside.isWithin24hWindow, true);
   assert.equal(inside.shouldTrigger24hNotification, true);
 
   // Already notified for this exact schedule -> no duplicate
   const alreadyNotified = evaluateExamReminder(
     { ...reminder, notifiedKey: '2026-11-28_07:30' },
-    new Date('2026-11-27T10:00:00')
+    new Date('2026-11-27T10:00:00+07:00')
   );
   assert.equal(alreadyNotified.shouldTrigger24hNotification, false);
 
   // Exam date changed -> scheduleKey changes -> notifies again
   const rescheduled = evaluateExamReminder(
     { ...reminder, examDate: '2026-11-29', notifiedKey: '2026-11-28_07:30' },
-    new Date('2026-11-28T08:00:00')
+    new Date('2026-11-28T08:00:00+07:00')
   );
   assert.equal(rescheduled.shouldTrigger24hNotification, true);
 });
@@ -531,7 +550,7 @@ test('buildTemplateFromTask strips runtime completion/history and instantiates +
 });
 
 test('getActiveHeaderExamReminders filters 24h window, excludes completed/cancelled, and formats header text', () => {
-  const now = new Date('2026-11-27T08:00:00');
+  const now = new Date('2026-11-27T08:00:00+07:00');
   const reminders: ExamReminder[] = [
     {
       id: 'r1',
@@ -619,7 +638,7 @@ test('getActiveHeaderExamReminders filters 24h window, excludes completed/cancel
   const text = formatHeaderExamReminderText(active[0].reminder);
   assert.equal(
     text,
-    'Nhắc lịch: Bạn có lịch tổ chức thi/coi thi vào ngày 27/11/2026 lúc 14:00 tại Phòng P201 – Nhà C — Coi thi Dược lý 1'
+    'Nhắc lịch: Bạn có lịch tổ chức thi, coi thi Coi thi Dược lý 1 vào ngày 27/11/2026 lúc 14:00 tại Phòng P201 – Nhà C.'
   );
 
   assert.equal(getExamScheduleBucket(reminders[2], now), 'past');
@@ -684,6 +703,196 @@ test('QUY ĐỊNH VỀ BỘ LỌC NĂM: resolveActiveDefaultYear, doesDateMatchY
   const empty2027 = makeYear({ id: 'y-2027', year: 2027, name: 'Năm 2027' });
   assert.equal(canDeleteManagedYear(empty2027, tasks, null).ok, true);
 });
+
+test('ĐỊNH DẠNG NGÀY dd/mm/yyyy: parseVietnameseDateInput, formatDisplayDate, formatDisplayDateTime (UTC+7)', () => {
+  // Valid Vietnamese dd/mm/yyyy and single-digit d/m/yyyy
+  assert.deepEqual(parseVietnameseDateInput('05/12/2026'), {
+    ok: true,
+    iso: '2026-12-05',
+  });
+  assert.deepEqual(parseVietnameseDateInput('5/1/2026'), {
+    ok: true,
+    iso: '2026-01-05',
+  });
+
+  // Leap year validation
+  assert.equal(parseVietnameseDateInput('29/02/2024').ok, true);
+  assert.equal(parseVietnameseDateInput('29/02/2025').ok, false);
+  assert.equal(parseVietnameseDateInput('31/02/2026').ok, false);
+  assert.equal(parseVietnameseDateInput('31/04/2026').ok, false);
+
+  // Never swaps mm/dd/yyyy into dd/mm/yyyy (month 25 must fail, not become Dec 25)
+  assert.equal(parseVietnameseDateInput('12/25/2026').ok, false);
+
+  // Rejects ISO yyyy-mm-dd text in Vietnamese date input
+  assert.equal(parseVietnameseDateInput('2026-12-05').ok, false);
+  assert.equal(parseVietnameseDateInput('').ok, false);
+
+  // Strict ISO calendar check
+  assert.equal(isValidIsoCalendarDate('2026-02-29'), false);
+  assert.equal(isValidIsoCalendarDate('2024-02-29'), true);
+
+  // validateYearInput rejects invalid calendar dates
+  assert.equal(
+    validateYearInput({ name: 'Năm 2029', startDate: '2029-02-30', endDate: '2029-12-31' }, []).ok,
+    false
+  );
+
+  // Display formatting always returns dd/mm/yyyy and converts ISO timestamps to UTC+7
+  assert.equal(formatDisplayDate('2026-12-05'), '05/12/2026');
+  assert.equal(formatDisplayDate('2026-11-26T18:30:00.000Z'), '27/11/2026');
+  assert.equal(formatDisplayDateTime('2026-11-26T18:30:00.000Z'), '27/11/2026 01:30');
+  assert.equal(formatDisplayDateTime('2026-12-05T07:15:00+07:00'), '05/12/2026 07:15');
+});
+
+test('LỊCH THANH TRA & THÔNG BÁO HỢP NHẤT TRÊN HEADER: multiple simultaneous Exam + Inspection 24h reminders', () => {
+  // Now: 2026-11-27 08:00 UTC+7
+  const now = new Date('2026-11-27T01:00:00.000Z');
+
+  const examReminders: ExamReminder[] = [
+    {
+      id: 'ex-1',
+      title: 'Coi thi Hóa dược 1',
+      examFormat: 'Tự luận',
+      examDate: '2026-11-27',
+      startTime: '14:00',
+      location: 'Giảng đường A1',
+      notes: '',
+      seen: false,
+      cancelled: false,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    },
+    {
+      id: 'ex-2-cancelled',
+      title: 'Coi thi đã hủy',
+      examFormat: 'Tự luận',
+      examDate: '2026-11-27',
+      startTime: '15:00',
+      location: 'P101',
+      notes: '',
+      seen: false,
+      cancelled: true,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    },
+  ];
+
+  const inspectionReminders: InspectionReminder[] = [
+    {
+      id: 'in-1',
+      title: 'Kiểm tra công tác coi thi phòng A1',
+      content: 'Kiểm tra niêm phong túi đề',
+      inspectionDate: '2026-11-27',
+      startTime: '14:00', // Exact same date & time as ex-1
+      endTime: '15:30',
+      location: 'Giảng đường A1',
+      inspectedUnit: 'Tổ coi thi số 1',
+      participants: 'Đoàn thanh tra nội bộ',
+      notes: '',
+      seen: false,
+      cancelled: false,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    },
+    {
+      id: 'in-2',
+      title: 'Thanh tra hồ sơ lưu trữ',
+      content: 'Kiểm tra hồ sơ',
+      inspectionDate: '2026-11-28',
+      startTime: '07:30', // +23.5h -> within 24h
+      location: 'Phòng Hành chính',
+      notes: '',
+      seen: false,
+      cancelled: false,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    },
+    {
+      id: 'in-3-completed',
+      title: 'Lịch thanh tra đã hoàn thành',
+      content: '',
+      inspectionDate: '2026-11-27',
+      startTime: '16:00',
+      location: 'Phòng B2',
+      notes: '',
+      seen: true,
+      cancelled: false,
+      completed: true,
+      notifiedKey: '',
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    },
+    {
+      id: 'in-4-future',
+      title: 'Lịch thanh tra tuần sau',
+      content: '',
+      inspectionDate: '2026-12-05',
+      startTime: '09:00',
+      location: 'Phòng C3',
+      notes: '',
+      seen: false,
+      cancelled: false,
+      completed: false,
+      notifiedKey: '',
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    },
+  ];
+
+  // Active inspection reminders in 24h window
+  const activeInspections = getActiveHeaderInspectionReminders(inspectionReminders, now);
+  assert.deepEqual(
+    activeInspections.map((a) => a.reminder.id),
+    ['in-1', 'in-2']
+  );
+
+  // Header text formatting for Inspection
+  assert.equal(
+    formatHeaderInspectionReminderText(inspectionReminders[0]),
+    'Nhắc lịch: Bạn có lịch thanh tra Kiểm tra công tác coi thi phòng A1 vào ngày 27/11/2026 lúc 14:00 tại Giảng đường A1.'
+  );
+
+  // Unified header reminders must preserve ALL simultaneous items (exam + multiple inspections) without dropping/overwriting
+  const unified = getUnifiedActiveHeaderReminders(examReminders, inspectionReminders, now);
+  assert.equal(unified.length, 3);
+  assert.deepEqual(
+    unified.map((u) => `${u.kind}:${u.id}`),
+    ['exam:ex-1', 'inspection:in-1', 'inspection:in-2']
+  );
+  assert.equal(unified[0].typeLabel, 'Lịch tổ chức thi, coi thi');
+  assert.equal(unified[1].typeLabel, 'Lịch thanh tra');
+
+  // Bucket & search filtering
+  assert.equal(getInspectionScheduleBucket(inspectionReminders[2], now), 'past');
+  assert.equal(getInspectionScheduleBucket(inspectionReminders[3], now), 'upcoming');
+  const filtered = filterInspectionReminders(inspectionReminders, { search: 'Bào chế' });
+  assert.equal(filtered.length, 0);
+  const filteredByUnit = filterInspectionReminders(inspectionReminders, { search: 'Tổ coi thi' });
+  assert.deepEqual(filteredByUnit.map((i) => i.id), ['in-1']);
+
+  // System notifications include both exam_24h and inspection_24h
+  const notifs = generateSystemNotifications(
+    [],
+    examReminders,
+    2,
+    now,
+    new Set<string>(),
+    inspectionReminders
+  );
+  assert.equal(notifs.filter((n) => n.category === 'exam_24h').length, 1);
+  assert.equal(notifs.filter((n) => n.category === 'inspection_24h').length, 2);
+});
+
+
 
 
 

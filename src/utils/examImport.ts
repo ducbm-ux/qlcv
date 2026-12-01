@@ -68,7 +68,7 @@ export interface ExamImportCommitPlan {
 export const EXAM_IMPORT_TEMPLATE_HEADERS = [
   'Tên kỳ thi / Môn thi *',
   'Hình thức thi',
-  'Ngày thi * (YYYY-MM-DD hoặc DD/MM/YYYY)',
+  'Ngày thi * (dd/mm/yyyy)',
   'Giờ bắt đầu * (HH:mm)',
   'Giờ kết thúc (HH:mm)',
   'Phòng thi / Địa điểm',
@@ -183,7 +183,7 @@ export function normalizeExcelDateInput(raw: unknown): {
       return { iso: '', displayRaw: raw.toISOString(), valid: false, empty: false };
     }
     const iso = `${y}-${pad2(m)}-${pad2(d)}`;
-    return { iso, displayRaw: iso, valid: true, empty: false };
+    return { iso, displayRaw: formatDisplayDate(iso), valid: true, empty: false };
   }
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const serialInt = Math.floor(raw);
@@ -202,7 +202,7 @@ export function normalizeExcelDateInput(raw: unknown): {
       return { iso: '', displayRaw: String(raw), valid: false, empty: false };
     }
     const iso = `${y}-${pad2(m)}-${pad2(d)}`;
-    return { iso, displayRaw: iso, valid: true, empty: false };
+    return { iso, displayRaw: formatDisplayDate(iso), valid: true, empty: false };
   }
 
   const text = String(raw).trim();
@@ -218,7 +218,7 @@ export function normalizeExcelDateInput(raw: unknown): {
     const d = Number(isoMatch[3]);
     if (isValidCalendarDate(y, m, d)) {
       const iso = `${y}-${pad2(m)}-${pad2(d)}`;
-      return { iso, displayRaw: text, valid: true, empty: false };
+      return { iso, displayRaw: formatDisplayDate(iso), valid: true, empty: false };
     }
     return { iso: '', displayRaw: text, valid: false, empty: false };
   }
@@ -231,7 +231,7 @@ export function normalizeExcelDateInput(raw: unknown): {
     const y = Number(dmyMatch[3]);
     if (isValidCalendarDate(y, m, d)) {
       const iso = `${y}-${pad2(m)}-${pad2(d)}`;
-      return { iso, displayRaw: text, valid: true, empty: false };
+      return { iso, displayRaw: formatDisplayDate(iso), valid: true, empty: false };
     }
     return { iso: '', displayRaw: text, valid: false, empty: false };
   }
@@ -402,7 +402,7 @@ export function revalidateExamImportRows(
       errors.push({
         field: 'examDate',
         label: EXAM_IMPORT_FIELD_LABELS.examDate,
-        message: `Ngày thi "${row.examDateRaw}" không đúng định dạng (dùng YYYY-MM-DD hoặc DD/MM/YYYY).`,
+        message: `Ngày thi "${row.examDateRaw}" không hợp lệ (nhập theo định dạng dd/mm/yyyy, ví dụ 08/12/2026).`,
       });
     }
 
@@ -616,7 +616,7 @@ export function createExamScheduleTemplateWorkbook(): XLSX.WorkBook {
     [
       'Coi thi học phần Dược lý lâm sàng K76',
       'Trắc nghiệm trực tuyến',
-      '2026-12-08',
+      '08/12/2026',
       '07:30',
       '09:00',
       'Phòng thi máy P201 – Nhà C',
@@ -640,7 +640,7 @@ export function createExamScheduleTemplateWorkbook(): XLSX.WorkBook {
     [
       'Chấm phúc khảo học phần Hóa dược 1',
       'Tự luận',
-      '2026-11-20',
+      '20/11/2026',
       '08:00',
       '11:00',
       'Phòng Khảo thí P102',
@@ -674,7 +674,7 @@ export function createExamScheduleTemplateWorkbook(): XLSX.WorkBook {
     ['Cột dữ liệu', 'Bắt buộc', 'Định dạng & Quy tắc nhập', 'Ví dụ chuẩn'],
     ['Tên kỳ thi / Môn thi *', 'Bắt buộc', 'Chuỗi văn bản (tối đa 240 ký tự). Không được để trống.', 'Coi thi học phần Dược lý 1'],
     ['Hình thức thi', 'Không', 'Gợi ý: Trắc nghiệm trực tuyến, Tự luận, Vấn đáp, Thực hành, Kết hợp.', 'Trắc nghiệm trực tuyến'],
-    ['Ngày thi *', 'Bắt buộc', 'Định dạng YYYY-MM-DD hoặc DD/MM/YYYY (hoặc ô kiểu Date trong Excel). Phải là ngày hợp lệ theo lịch.', '2026-12-08 hoặc 08/12/2026'],
+    ['Ngày thi *', 'Bắt buộc', 'Định dạng dd/mm/yyyy (Ngày/Tháng/Năm) hoặc ô kiểu Date trong Excel. Phải là ngày hợp lệ theo lịch.', '08/12/2026'],
     ['Giờ bắt đầu *', 'Bắt buộc', 'Định dạng 24 giờ HH:mm (từ 00:00 đến 23:59).', '07:30'],
     ['Giờ kết thúc', 'Không', 'Định dạng 24 giờ HH:mm. Nếu nhập thì bắt buộc phải lớn hơn Giờ bắt đầu.', '09:00'],
     ['Phòng thi / Địa điểm', 'Không', 'Tên phòng thi / địa điểm. Hệ thống kiểm tra trùng phòng khi trùng khung giờ cùng ngày.', 'Phòng thi máy P201 – Nhà C'],
@@ -807,7 +807,7 @@ export function parseExamSchedulesFromArrayBuffer(
         rowNumber: r + 1,
         title: titleVal,
         examFormat: examFormatVal || 'Trắc nghiệm trực tuyến',
-        examDateRaw: dateNorm.valid ? dateNorm.iso : dateNorm.displayRaw,
+        examDateRaw: dateNorm.displayRaw,
         examDate: dateNorm.valid ? dateNorm.iso : '',
         startTimeRaw: startNorm.valid && !startNorm.empty ? startNorm.time : startNorm.displayRaw,
         startTime: startNorm.valid && !startNorm.empty ? startNorm.time : '',

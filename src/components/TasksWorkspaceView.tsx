@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   CalendarClock,
@@ -21,6 +21,7 @@ import {
 import { useWork } from '../context/WorkContext';
 import { ExamReminder, PriorityLevel, TaskStatus, TaskViewMode, WorkTask } from '../types/work';
 import {
+  addDaysToIsoDate,
   calculateTaskProgress,
   computeAnnualReportSummary,
   diffDaysBetweenDates,
@@ -29,6 +30,7 @@ import {
   getDeadlineStatus,
   getPeriodDateRange,
   getTaskManagementYear,
+  getVietnamCurrentYear,
   getVietnamTodayIso,
   isYearLocked,
   ReportPeriodType,
@@ -50,6 +52,7 @@ import {
   ExtensionModal,
   PauseTaskModal,
 } from './ActionModals';
+import { VietnameseDateInput } from './VietnameseDateInput';
 
 interface TasksWorkspaceViewProps {
   domainFilterId?: string;
@@ -100,10 +103,15 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
   const [toDate, setToDate] = useState('');
   const [quickPeriodType, setQuickPeriodType] = useState<ReportPeriodType>('year');
   const [quickPeriodValue, setQuickPeriodValue] = useState<number>(1);
+  const [listPage, setListPage] = useState<number>(1);
+  const [listPageSize, setListPageSize] = useState<number>(20);
 
   // Calendar state
   const [calendarSubMode, setCalendarSubMode] = useState<'month' | 'week' | 'day'>('month');
-  const [calendarCursor, setCalendarCursor] = useState<Date>(() => new Date());
+  const [calendarCursor, setCalendarCursor] = useState<Date>(() => {
+    const t = getVietnamTodayIso();
+    return new Date(Number(t.slice(0, 4)), Number(t.slice(5, 7)) - 1, Number(t.slice(8, 10)));
+  });
   const [selectedCalendarDate, setSelectedCalendarDate] = useState<string>(todayStr);
 
   // Action modals
@@ -192,10 +200,21 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
     todayStr,
   ]);
 
+  const listTotalPages = Math.max(1, Math.ceil(filteredTasks.length / listPageSize));
+  const safeListPage = Math.min(listPage, listTotalPages);
+  const paginatedTasks = useMemo(() => {
+    const start = (safeListPage - 1) * listPageSize;
+    return filteredTasks.slice(start, start + listPageSize);
+  }, [filteredTasks, safeListPage, listPageSize]);
+
+  useEffect(() => {
+    setListPage(1);
+  }, [selectedYear, domainFilterId, selectedDomainId, effectiveStatusFilter, priorityFilter, fromDate, toDate, globalSearch, localSearch, listPageSize]);
+
   const periodReferenceYear =
     typeof selectedYear === 'number'
       ? selectedYear
-      : state.settings.defaultYear ?? new Date().getFullYear();
+      : state.settings.defaultYear ?? getVietnamCurrentYear();
 
   const activePeriodRange = useMemo(() => {
     if (quickPeriodType === 'year') return null;
@@ -624,22 +643,22 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
             <option value="Thấp">Thấp</option>
           </select>
 
-          <div className="flex items-center gap-1.5">
-            <input
-              type="date"
+          <div className="grid grid-cols-2 gap-1.5">
+            <VietnameseDateInput
+              compact
               value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              aria-label="Từ ngày hạn"
-              title="Hạn hoàn thành từ ngày"
-              className="w-1/2 px-2 py-1.5 text-xs bg-white border border-[#DCD8CF] rounded-lg"
+              onChange={setFromDate}
+              placeholder="Từ (dd/mm/yyyy)"
+              ariaLabel="Từ ngày hạn"
+              title="Hạn hoàn thành từ ngày (dd/mm/yyyy)"
             />
-            <input
-              type="date"
+            <VietnameseDateInput
+              compact
               value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              aria-label="Đến ngày hạn"
-              title="Hạn hoàn thành đến ngày"
-              className="w-1/2 px-2 py-1.5 text-xs bg-white border border-[#DCD8CF] rounded-lg"
+              onChange={setToDate}
+              placeholder="Đến (dd/mm/yyyy)"
+              ariaLabel="Đến ngày hạn"
+              title="Hạn hoàn thành đến ngày (dd/mm/yyyy)"
             />
           </div>
         </div>
@@ -708,7 +727,8 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F0EC]">
-                  {filteredTasks.map((task, idx) => {
+                  {paginatedTasks.map((task, idx) => {
+                    const rowIndex = (safeListPage - 1) * listPageSize + idx + 1;
                     const prog = calculateTaskProgress(task);
                     const dl = getDeadlineStatus(
                       task.currentDueDate,
@@ -724,7 +744,7 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                         className="hover:bg-[#FAF9F6] transition-colors"
                       >
                         <td className={`${densityRowPad} pl-3 pr-1 font-mono text-xs tabular-nums text-[#64748B]`}>
-                          {idx + 1}
+                          {rowIndex}
                         </td>
                         <td className={`${densityRowPad} px-1.5 whitespace-nowrap`}>
                           <button
@@ -897,6 +917,54 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                   })}
                 </tbody>
               </table>
+              {filteredTasks.length > 0 && (
+                <div
+                  data-testid="tasks-pagination-controls"
+                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#E2E1DC] bg-[#FAF9F6] text-xs text-[#57534E]"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono tabular-nums">
+                      Hiển thị {(safeListPage - 1) * listPageSize + 1}–
+                      {Math.min(safeListPage * listPageSize, filteredTasks.length)} / {filteredTasks.length} công việc
+                    </span>
+                    <select
+                      aria-label="Số công việc mỗi trang"
+                      value={listPageSize}
+                      onChange={(e) => setListPageSize(Number(e.target.value))}
+                      className="px-2 py-1 text-xs bg-white border border-[#D6D3CD] rounded"
+                    >
+                      <option value={20}>20 / trang</option>
+                      <option value={50}>50 / trang</option>
+                      <option value={100}>100 / trang</option>
+                    </select>
+                  </div>
+                  {listTotalPages > 1 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeListPage <= 1}
+                        onClick={() => setListPage((p) => Math.max(1, p - 1))}
+                        aria-label="Trang công việc trước"
+                        className="px-2.5 py-1 border border-[#D6D3CD] rounded bg-white hover:bg-[#F1F0EC] disabled:opacity-40"
+                      >
+                        Trước
+                      </button>
+                      <span className="font-mono tabular-nums px-2">
+                        Trang {safeListPage}/{listTotalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeListPage >= listTotalPages}
+                        onClick={() => setListPage((p) => Math.min(listTotalPages, p + 1))}
+                        aria-label="Trang công việc tiếp theo"
+                        className="px-2.5 py-1 border border-[#D6D3CD] rounded bg-white hover:bg-[#F1F0EC] disabled:opacity-40"
+                      >
+                        Sau
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -1154,10 +1222,15 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                     if (calendarSubMode === 'month') next.setMonth(next.getMonth() - 1);
                     else if (calendarSubMode === 'week') next.setDate(next.getDate() - 7);
                     else {
-                      const prev = new Date(`${selectedCalendarDate}T00:00:00`);
-                      prev.setDate(prev.getDate() - 1);
-                      setSelectedCalendarDate(formatIsoDateLocal(prev));
-                      setCalendarCursor(prev);
+                      const prevIso = addDaysToIsoDate(selectedCalendarDate, -1);
+                      setSelectedCalendarDate(prevIso);
+                      setCalendarCursor(
+                        new Date(
+                          Number(prevIso.slice(0, 4)),
+                          Number(prevIso.slice(5, 7)) - 1,
+                          Number(prevIso.slice(8, 10))
+                        )
+                      );
                       return;
                     }
                     setCalendarCursor(next);
@@ -1177,10 +1250,15 @@ export const TasksWorkspaceView: React.FC<TasksWorkspaceViewProps> = ({
                     if (calendarSubMode === 'month') next.setMonth(next.getMonth() + 1);
                     else if (calendarSubMode === 'week') next.setDate(next.getDate() + 7);
                     else {
-                      const d = new Date(`${selectedCalendarDate}T00:00:00`);
-                      d.setDate(d.getDate() + 1);
-                      setSelectedCalendarDate(formatIsoDateLocal(d));
-                      setCalendarCursor(d);
+                      const nextIso = addDaysToIsoDate(selectedCalendarDate, 1);
+                      setSelectedCalendarDate(nextIso);
+                      setCalendarCursor(
+                        new Date(
+                          Number(nextIso.slice(0, 4)),
+                          Number(nextIso.slice(5, 7)) - 1,
+                          Number(nextIso.slice(8, 10))
+                        )
+                      );
                       return;
                     }
                     setCalendarCursor(next);
